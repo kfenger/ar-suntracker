@@ -472,7 +472,38 @@ function setFov(v) {
 // Projection
 // ============================================================================
 let W = 0, H = 0, DPR = 1;
+function isStandalone() {
+  return window.matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone === true;
+}
+
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+// Probe element measuring the *large* viewport (area behind browser bars).
+const lvhProbe = Object.assign(document.createElement('div'), {
+  style: 'position:fixed;top:0;left:0;width:0;height:100vh;height:100lvh;visibility:hidden;pointer-events:none',
+});
+document.body.appendChild(lvhProbe);
+
+// Size #app to the full physical screen. iOS Home Screen apps with a
+// translucent status bar report a viewport that is one status-bar height too
+// short, which left an empty strip at the bottom; screen.* is correct there.
+function sizeApp() {
+  let w = window.innerWidth;
+  let h = Math.max(window.innerHeight, lvhProbe.getBoundingClientRect().height, document.documentElement.clientHeight);
+  if (isIOS() && isStandalone()) {
+    const long = Math.max(screen.width, screen.height), short = Math.min(screen.width, screen.height);
+    const portrait = h >= w;
+    w = portrait ? short : long;
+    h = portrait ? long : short;
+  }
+  const app = document.getElementById('app');
+  app.style.width = `${w}px`;
+  app.style.height = `${h}px`;
+}
+
 function resize() {
+  sizeApp();
   DPR = Math.min(window.devicePixelRatio || 1, 2);
   const r = els.canvas.getBoundingClientRect();
   W = Math.round(r.width) || window.innerWidth;
@@ -1011,7 +1042,10 @@ async function launch(withCamera, fromTap) {
   applyUi();
 
   if (hasLocation()) setLocation(state.lat, state.lon, 'saved location');
-  autoLocate();
+  // First start (a real tap): ask for location along with camera and motion.
+  // Later launches reuse the saved location and don't prompt again.
+  if (fromTap && withCamera) requestGPS(true);
+  else autoLocate();
 
   if (withCamera) {
     try {
@@ -1039,10 +1073,11 @@ async function launch(withCamera, fromTap) {
 
   if (!sensorsOk && sensorsWanted && needsMotionPermission() && !fromTap) {
     // iOS needs a tap before it hands out motion data.
+    // (After the first approval iOS answers instantly, without a prompt.)
     onNextTap('motion', () => {
       requestSensorPermission().then(() => startSensors()).catch(() => toast('Motion access was denied'));
     });
-    toast('Tap the screen to turn on motion tracking', 4000);
+    toast('Tap anywhere to start tracking', 3500);
   } else if (problems.length || (!sensorsOk && permError)) {
     toast([...problems, permError].filter(Boolean).join(' '), 5000);
   } else if (!sensorsOk && withCamera) {
@@ -1099,7 +1134,6 @@ function setUiHidden(hidden) {
 const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
 const fsSupported = () => !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
 
-const isStandalone = () => window.matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone === true;
 
 function enterFullscreen() {
   if (fsElement() || isStandalone() || !fsSupported()) return;
@@ -1154,6 +1188,9 @@ function setupUiMenus() {
 function init() {
   resize();
   window.addEventListener('resize', resize);
+  window.visualViewport?.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => { setTimeout(resize, 150); setTimeout(resize, 600); });
+  window.addEventListener('pageshow', resize);
   screen.orientation?.addEventListener?.('change', resize);
 
   buildMonthTicks();

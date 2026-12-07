@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
-  <meta name="theme-color" content="#0b1020" />
+  <meta name="theme-color" content="#000000" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -15,8 +15,13 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+ <!-- #app is sized in JS to the physical screen (works around iOS Home Screen
+      apps leaving a gap at the bottom). Menus stay outside it, inside the
+      viewport the browser guarantees is visible. -->
+ <div id="app">
   <video id="camera" playsinline muted autoplay></video>
   <canvas id="overlay"></canvas>
+ </div>
 
   <!-- Top HUD -->
   <header id="hud" class="glass panel" hidden>
@@ -147,7 +152,9 @@
         photos, gardens, solar panels or a sunny spot for lunch.</p>
       <button id="startBtn" class="big">Start AR</button>
       <button id="noCamBtn" class="link">Explore without camera</button>
-      <p class="fine">Uses your camera, motion sensors and location. Nothing leaves your device.<br/>
+      <p class="fine">Tapping Start asks once for <strong>camera</strong>, <strong>motion &amp; compass</strong>
+        and <strong>location</strong>. Your choices, location and settings are saved on this device
+        and nothing is sent anywhere.<br/>
         ⚠︎ Never look directly at the sun.</p>
       <p id="startHint" class="fine" hidden>📱 iPhone tip: tap Share → <strong>Add to Home Screen</strong> and open it from there
         for true full screen and fewer permission questions.</p>
