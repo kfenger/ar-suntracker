@@ -10,6 +10,7 @@
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-l: env(safe-area-inset-left, 0px);
   --safe-r: env(safe-area-inset-right, 0px);
+  --toolbar-h: 58px;
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -27,12 +28,14 @@ html, body {
   -webkit-user-select: none;
 }
 
+/* Camera + overlay always fill the entire screen (edge to edge, under notches). */
 #camera, #overlay {
   position: fixed;
   inset: 0;
-  width: 100vw;
-  height: 100dvh;
+  width: 100%;
+  height: 100%;
 }
+html, body { width: 100%; height: 100%; }
 #camera { object-fit: cover; background: #000; }
 #overlay { touch-action: none; }
 
@@ -69,6 +72,7 @@ html, body {
 #sunAz, #sunAlt { color: var(--sun); }
 .status { margin-top: 4px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status:empty { display: none; }
+#hud .close-btn { flex: none; }
 
 .icon-btn {
   flex: none;
@@ -86,7 +90,7 @@ html, body {
   position: fixed;
   left: calc(10px + var(--safe-l));
   right: calc(10px + var(--safe-r));
-  bottom: calc(10px + var(--safe-b));
+  bottom: calc(var(--toolbar-h) + 18px + var(--safe-b));
   padding: 12px 14px 10px;
   max-width: 560px;
   margin: 0 auto;
@@ -269,6 +273,91 @@ dialog input[type="number"] {
 }
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
+/* ---------- Toolbar & menus ---------- */
+#toolbar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(10px + var(--safe-b));
+  transform: translateX(-50%);
+  display: flex;
+  gap: 2px;
+  padding: 5px;
+  height: var(--toolbar-h);
+  border-radius: 20px;
+  max-width: calc(100vw - 16px);
+  z-index: 5;
+}
+.tool {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 46px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.tool .ico { font-size: 19px; line-height: 1; }
+.tool .txt { font-size: 10px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tool.on { background: rgba(255, 200, 61, 0.22); }
+.tool.on .txt { color: var(--sun); }
+.tool:active { transform: scale(0.94); }
+
+.close-btn {
+  width: 30px; height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+  padding: 0;
+}
+.close-btn.corner { position: absolute; top: 8px; right: 8px; }
+#controls { padding-top: 14px; }
+#controls .times { margin-right: 32px; }
+
+.menu {
+  position: fixed;
+  bottom: calc(var(--toolbar-h) + 18px + var(--safe-b));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(320px, calc(100vw - 20px));
+  padding: 10px 14px;
+  z-index: 6;
+}
+.menu-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+.menu .check { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid rgba(255,255,255,.07); cursor: pointer; }
+.menu .check input { width: 20px; height: 20px; accent-color: var(--sun); }
+
+/* Panels animate in/out */
+.panel:not([hidden]) { animation: pop 0.18s ease-out; }
+@keyframes pop { from { opacity: 0; translate: 0 8px; } to { opacity: 1; translate: 0 0; } }
+
+/* Immersive mode: nothing but camera + AR overlay */
+body.ui-hidden #hud,
+body.ui-hidden #controls,
+body.ui-hidden #layers,
+body.ui-hidden #toolbar { display: none !important; }
+#showUiBtn {
+  position: fixed;
+  right: calc(12px + var(--safe-r));
+  bottom: calc(12px + var(--safe-b));
+  width: 44px; height: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--glass-border);
+  background: rgba(10, 16, 32, 0.35);
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 20px;
+  cursor: pointer;
+  z-index: 5;
+}
+
 /* Landscape phones: put controls on the side to keep the sky visible */
 @media (orientation: landscape) and (max-height: 520px) {
   #hud { left: calc(10px + var(--safe-l)); right: auto; width: 360px; margin: 0; padding: 6px 10px; }
@@ -277,11 +366,13 @@ dialog input[type="number"] {
     left: auto;
     right: calc(10px + var(--safe-r));
     top: calc(10px + var(--safe-t));
-    bottom: calc(10px + var(--safe-b));
+    bottom: calc(var(--toolbar-h) + 18px + var(--safe-b));
     width: 330px;
     margin: 0;
     overflow: auto;
     padding: 8px 12px;
   }
   .times { font-size: 13px; }
+  #toolbar { left: auto; right: calc(10px + var(--safe-r)); transform: none; }
+  .menu { left: auto; right: calc(10px + var(--safe-r)); transform: none; }
 }

@@ -95,8 +95,12 @@ const state = {
   compassFixReady: false,
   headingOffset: store.get('offset', 0), // user calibration (deg)
   fov: store.get('fov', 65), // camera field of view across the long edge
-  showSolstice: store.get('solstice', true),
-  showGrid: store.get('grid', true),
+  layers: Object.assign(
+    { path: true, hours: true, solstice: true, horizon: true, grid: true, crosshair: true },
+    store.get('layers', {})
+  ),
+  ui: Object.assign({ hud: true, controls: true, layers: false }, store.get('ui', {})),
+  uiHidden: false,
   forceDrag: store.get('forceDrag', false),
   cameraOn: false,
   lastSensorTime: 0,
@@ -140,8 +144,13 @@ const els = {
   offsetLabel: $('#offsetLabel'),
   fovSlider: $('#fovSlider'),
   fovLabel: $('#fovLabel'),
-  solsticeToggle: $('#solsticeToggle'),
-  gridToggle: $('#gridToggle'),
+  layers: $('#layers'),
+  toolbar: $('#toolbar'),
+  toolTime: $('#toolTime'),
+  toolFind: $('#toolFind'),
+  fsBtn: $('#fsBtn'),
+  hideBtn: $('#hideBtn'),
+  showUiBtn: $('#showUiBtn'),
   dragToggle: $('#dragToggle'),
   toast: $('#toast'),
 };
@@ -194,6 +203,7 @@ function setLive(on) {
   state.live = on;
   els.nowBtn.classList.toggle('active', on);
   els.nowBtn.textContent = on ? '● Live now' : '↺ Now';
+  updateLabels();
   if (on) {
     setPlaying(false);
     state.date = new Date();
@@ -222,6 +232,7 @@ function updateLabels() {
   const d = state.date;
   els.dateLabel.textContent = fmtDate(d);
   els.timeLabel.textContent = fmtTime(d);
+  els.toolTime.textContent = state.live ? 'Live' : fmtTime(d);
   if (!hasLocation()) return;
   const t = getSunTimes(d, state.lat, state.lon);
   els.sunrise.textContent = fmtTime(t.sunrise);
@@ -661,8 +672,9 @@ function drawSolstice() {
   draw(pathCache.winter, 'rgba(150, 190, 255, 0.75)', 'Dec 21');
 }
 
-function drawSunPath() {
+function drawSunPath(showPath, showHours) {
   const pts = pathCache.today;
+  if (showPath) {
   // Below horizon: faint dashed
   ctx.lineWidth = 2;
   ctx.setLineDash([4, 6]);
@@ -676,6 +688,8 @@ function drawSunPath() {
   ctx.shadowBlur = 10;
   strokeWorldPath(pts.map((p, i) => (p.alt > 0 || (pts[i + 1] && pts[i + 1].alt > 0) || (pts[i - 1] && pts[i - 1].alt > 0) ? p.dir : null)));
   ctx.shadowBlur = 0;
+  }
+  if (!showHours) return;
 
   // Hour markers
   ctx.textAlign = 'center';
@@ -769,7 +783,7 @@ function drawOffscreenArrow(dir, sun) {
   const len = Math.hypot(dx, dy) || 1;
   dx /= len; dy /= len;
   const margin = 46;
-  const topPad = 110, botPad = Math.min(H * 0.45, 330);
+  const { top: topPad, bottom: botPad } = uiInsets();
   const cx = W / 2, cy = H / 2;
   const kx = dx !== 0 ? ((dx > 0 ? W - margin : margin) - cx) / dx : Infinity;
   const ky = dy !== 0 ? ((dy > 0 ? H - botPad : topPad) - cy) / dy : Infinity;
@@ -808,6 +822,26 @@ function drawOffscreenArrow(dir, sun) {
     : `☀ ${Math.abs(Math.round(turn))}° ${turn >= 0 ? '→' : '←'}`;
   ctx.fillText(text, lx, ly);
   ctx.shadowBlur = 0;
+}
+
+// Screen space covered by visible panels, so the off-screen arrow avoids them.
+let insetCache = { t: 0, top: 60, bottom: 90 };
+function uiInsets() {
+  const now = performance.now();
+  if (now - insetCache.t < 250) return insetCache;
+  let top = 50, bottom = 60;
+  if (!state.uiHidden) {
+    for (const el of [els.hud]) if (!el.hidden) top = Math.max(top, el.getBoundingClientRect().bottom + 30);
+    for (const el of [els.controls, els.layers, els.toolbar]) {
+      if (el.hidden) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width && r.width < W * 0.6 && r.left > W / 2) continue; // side panel (landscape)
+      if (r.height) bottom = Math.max(bottom, H - r.top + 30);
+    }
+  }
+  bottom = Math.min(bottom, H * 0.55);
+  insetCache = { t: now, top, bottom };
+  return insetCache;
 }
 
 function drawCrosshair() {
@@ -870,12 +904,13 @@ function frame(t) {
   const sun = getSunPosition(state.date, state.lat, state.lon);
 
   drawBackground(sun.altitude);
-  if (state.showGrid) drawGrid();
-  drawHorizon();
-  if (state.showSolstice) drawSolstice();
-  drawSunPath();
+  const L = state.layers;
+  if (L.grid) drawGrid();
+  if (L.horizon) drawHorizon();
+  if (L.solstice) drawSolstice();
+  drawSunPath(L.path, L.hours);
   drawSun(sun, t);
-  drawCrosshair();
+  if (L.crosshair) drawCrosshair();
 
   if (t - lastHud > 120) {
     lastHud = t;
@@ -924,8 +959,8 @@ async function launch(withCamera) {
   await sensorPerm;
 
   els.start.classList.add('hidden');
-  els.hud.hidden = false;
-  els.controls.hidden = false;
+  els.toolbar.hidden = false;
+  applyUi();
 
   if (hasLocation()) setLocation(state.lat, state.lon, 'saved location');
   requestGPS(true);
@@ -977,6 +1012,96 @@ function alignToSun() {
   toast(`Compass aligned (${state.headingOffset >= 0 ? '+' : ''}${state.headingOffset.toFixed(1)}°)`);
 }
 
+// ============================================================================
+// Menus, panels, immersive mode & fullscreen
+// ============================================================================
+const PANELS = { hud: () => els.hud, controls: () => els.controls, layers: () => els.layers };
+
+function applyUi() {
+  for (const [name, el] of Object.entries(PANELS)) el().hidden = !state.ui[name];
+  for (const btn of document.querySelectorAll('[data-toggle]')) {
+    btn.classList.toggle('on', !!state.ui[btn.dataset.toggle]);
+  }
+  document.body.classList.toggle('ui-hidden', state.uiHidden);
+  els.showUiBtn.hidden = !state.uiHidden;
+  insetCache.t = 0;
+}
+
+function togglePanel(name, force) {
+  const on = force ?? !state.ui[name];
+  state.ui[name] = on;
+  // The layers menu and the time panel share the same spot: show one at a time.
+  if (on && name === 'layers') state.ui.controls = false;
+  if (on && name === 'controls') state.ui.layers = false;
+  store.set('ui', { hud: state.ui.hud, controls: state.ui.controls, layers: false });
+  applyUi();
+}
+
+function setUiHidden(hidden) {
+  state.uiHidden = hidden;
+  if (hidden && els.settings.open) els.settings.close();
+  applyUi();
+  if (hidden) toast('Tap the screen to bring the controls back', 2200);
+}
+
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+const fsSupported = () => !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
+
+async function toggleFullscreen() {
+  const root = document.documentElement;
+  try {
+    if (fsElement()) {
+      await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    } else if (fsSupported()) {
+      await (root.requestFullscreen || root.webkitRequestFullscreen).call(root, { navigationUI: 'hide' });
+    } else {
+      toast('For full screen on iPhone: tap Share → "Add to Home Screen", then open it from there', 5000);
+    }
+  } catch {
+    toast('Full screen is not available here');
+  }
+}
+
+function setupUiMenus() {
+  for (const btn of document.querySelectorAll('[data-toggle]')) {
+    btn.addEventListener('click', () => togglePanel(btn.dataset.toggle));
+  }
+  for (const btn of document.querySelectorAll('[data-close]')) {
+    btn.addEventListener('click', () => togglePanel(btn.dataset.close, false));
+  }
+  els.toolFind.addEventListener('click', findSun);
+  els.hideBtn.addEventListener('click', () => setUiHidden(true));
+  els.showUiBtn.addEventListener('click', () => setUiHidden(false));
+  els.fsBtn.addEventListener('click', toggleFullscreen);
+  const onFs = () => { els.fsBtn.classList.toggle('on', !!fsElement()); resize(); };
+  document.addEventListener('fullscreenchange', onFs);
+  document.addEventListener('webkitfullscreenchange', onFs);
+  // Already running as an installed full-screen app? Then the button is pointless.
+  if (window.matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches) els.fsBtn.hidden = true;
+
+  // A quick tap on the AR view toggles all controls (drags/pinches don't).
+  let tap = null;
+  els.canvas.addEventListener('pointerdown', (e) => {
+    tap = e.isPrimary ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
+  });
+  els.canvas.addEventListener('pointerup', (e) => {
+    if (!tap || !e.isPrimary) return;
+    const moved = Math.hypot(e.clientX - tap.x, e.clientY - tap.y);
+    if (moved < 8 && performance.now() - tap.t < 350) {
+      if (state.ui.layers && !state.uiHidden) togglePanel('layers', false);
+      else setUiHidden(!state.uiHidden);
+    }
+    tap = null;
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT' || els.toolbar.hidden) return;
+    if (e.key === 'h' || e.key === 'H') setUiHidden(!state.uiHidden);
+    else if (e.key === 'f' || e.key === 'F') toggleFullscreen();
+    else if (e.key === 'Escape' && state.uiHidden) setUiHidden(false);
+  });
+}
+
 function init() {
   resize();
   window.addEventListener('resize', resize);
@@ -989,8 +1114,13 @@ function init() {
   setFov(state.fov);
   els.offsetSlider.value = state.headingOffset;
   els.offsetLabel.textContent = `${state.headingOffset.toFixed(1)}°`;
-  els.solsticeToggle.checked = state.showSolstice;
-  els.gridToggle.checked = state.showGrid;
+  for (const cb of document.querySelectorAll('[data-layer]')) {
+    cb.checked = !!state.layers[cb.dataset.layer];
+    cb.addEventListener('change', () => {
+      state.layers[cb.dataset.layer] = cb.checked;
+      store.set('layers', state.layers);
+    });
+  }
   els.dragToggle.checked = state.forceDrag;
   if (hasLocation()) {
     els.latInput.value = state.lat.toFixed(4);
@@ -1027,8 +1157,7 @@ function init() {
     store.set('offset', state.headingOffset);
   });
   els.fovSlider.addEventListener('input', () => setFov(+els.fovSlider.value));
-  els.solsticeToggle.addEventListener('change', () => { state.showSolstice = els.solsticeToggle.checked; store.set('solstice', state.showSolstice); });
-  els.gridToggle.addEventListener('change', () => { state.showGrid = els.gridToggle.checked; store.set('grid', state.showGrid); });
+  setupUiMenus();
   els.dragToggle.addEventListener('change', async () => {
     state.forceDrag = els.dragToggle.checked;
     store.set('forceDrag', state.forceDrag);

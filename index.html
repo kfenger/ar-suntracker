@@ -19,7 +19,7 @@
   <canvas id="overlay"></canvas>
 
   <!-- Top HUD -->
-  <header id="hud" class="glass" hidden>
+  <header id="hud" class="glass panel" hidden>
     <div class="hud-row">
       <div class="readout">
         <span class="label">Azimuth</span>
@@ -33,13 +33,14 @@
         <span class="label">Facing</span>
         <span id="facing" class="value">–</span>
       </div>
-      <button id="settingsBtn" class="icon-btn" aria-label="Settings">⚙︎</button>
+      <button class="close-btn" data-close="hud" aria-label="Hide info">✕</button>
     </div>
     <div id="status" class="status"></div>
   </header>
 
   <!-- Bottom controls -->
-  <section id="controls" class="glass" hidden>
+  <section id="controls" class="glass panel" hidden>
+    <button class="close-btn corner" data-close="controls" aria-label="Hide time controls">✕</button>
     <div class="times">
       <div><span class="label">Sunrise</span><span id="sunrise">–</span></div>
       <div><span class="label">Noon</span><span id="noon">–</span></div>
@@ -65,6 +66,30 @@
       <button id="findBtn" class="pill">☀ Find sun</button>
     </div>
   </section>
+
+  <!-- Layers menu -->
+  <section id="layers" class="glass panel menu" hidden>
+    <div class="menu-head"><strong>Show on screen</strong>
+      <button class="close-btn" data-close="layers" aria-label="Close layers">✕</button></div>
+    <label class="check"><input type="checkbox" data-layer="path" /> Sun path for the day</label>
+    <label class="check"><input type="checkbox" data-layer="hours" /> Hour markers</label>
+    <label class="check"><input type="checkbox" data-layer="solstice" /> Solstice paths (Jun &amp; Dec)</label>
+    <label class="check"><input type="checkbox" data-layer="horizon" /> Horizon &amp; compass</label>
+    <label class="check"><input type="checkbox" data-layer="grid" /> Altitude grid</label>
+    <label class="check"><input type="checkbox" data-layer="crosshair" /> Crosshair</label>
+  </section>
+
+  <!-- Toolbar -->
+  <nav id="toolbar" class="glass" hidden>
+    <button class="tool" data-toggle="hud" aria-label="Sun info"><span class="ico">ⓘ</span><span class="txt">Info</span></button>
+    <button class="tool" data-toggle="controls" aria-label="Date and time"><span class="ico">🕒</span><span class="txt" id="toolTime">Time</span></button>
+    <button class="tool" data-toggle="layers" aria-label="Layers"><span class="ico">◫</span><span class="txt">Layers</span></button>
+    <button class="tool" id="toolFind" aria-label="Find the sun"><span class="ico">☀</span><span class="txt">Find</span></button>
+    <button class="tool" id="settingsBtn" aria-label="Settings"><span class="ico">⚙︎</span><span class="txt">Settings</span></button>
+    <button class="tool" id="fsBtn" aria-label="Full screen"><span class="ico">⛶</span><span class="txt">Full</span></button>
+    <button class="tool" id="hideBtn" aria-label="Hide all controls"><span class="ico">◉</span><span class="txt">Hide</span></button>
+  </nav>
+  <button id="showUiBtn" aria-label="Show controls" hidden>☰</button>
 
   <!-- Settings sheet -->
   <dialog id="settings" class="glass">
@@ -103,8 +128,6 @@
         <label>Camera field of view <span id="fovLabel">65°</span>
           <input id="fovSlider" type="range" min="40" max="110" step="1" value="65" />
         </label>
-        <label class="check"><input id="solsticeToggle" type="checkbox" checked /> Show solstice paths (Jun &amp; Dec)</label>
-        <label class="check"><input id="gridToggle" type="checkbox" checked /> Show altitude grid</label>
         <label class="check"><input id="dragToggle" type="checkbox" /> Manual look (drag instead of motion sensors)</label>
       </fieldset>
 
