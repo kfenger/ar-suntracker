@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#0b1020" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="Augmented-reality sun tracker: see where the sun is and will be, through your camera." />
+  <title>AR Sun Tracker</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon.svg" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <video id="camera" playsinline muted autoplay></video>
+  <canvas id="overlay"></canvas>
+
+  <!-- Top HUD -->
+  <header id="hud" class="glass" hidden>
+    <div class="hud-row">
+      <div class="readout">
+        <span class="label">Azimuth</span>
+        <span id="sunAz" class="value">–</span>
+      </div>
+      <div class="readout">
+        <span class="label">Altitude</span>
+        <span id="sunAlt" class="value">–</span>
+      </div>
+      <div class="readout">
+        <span class="label">Facing</span>
+        <span id="facing" class="value">–</span>
+      </div>
+      <button id="settingsBtn" class="icon-btn" aria-label="Settings">⚙︎</button>
+    </div>
+    <div id="status" class="status"></div>
+  </header>
+
+  <!-- Bottom controls -->
+  <section id="controls" class="glass" hidden>
+    <div class="times">
+      <div><span class="label">Sunrise</span><span id="sunrise">–</span></div>
+      <div><span class="label">Noon</span><span id="noon">–</span></div>
+      <div><span class="label">Sunset</span><span id="sunset">–</span></div>
+      <div><span class="label">Daylight</span><span id="daylen">–</span></div>
+    </div>
+
+    <label class="slider-row">
+      <span class="slider-head"><span class="label">Date</span><span id="dateLabel" class="slider-value">–</span></span>
+      <input id="dateSlider" type="range" min="1" max="365" step="1" />
+      <span class="ticks" id="monthTicks"></span>
+    </label>
+
+    <label class="slider-row">
+      <span class="slider-head"><span class="label">Time</span><span id="timeLabel" class="slider-value">–</span></span>
+      <input id="timeSlider" type="range" min="0" max="1439" step="1" />
+      <span class="ticks"><i>00</i><i>06</i><i>12</i><i>18</i><i>24</i></span>
+    </label>
+
+    <div class="buttons">
+      <button id="nowBtn" class="pill active">● Live now</button>
+      <button id="playBtn" class="pill">▶ Play day</button>
+      <button id="findBtn" class="pill">☀ Find sun</button>
+    </div>
+  </section>
+
+  <!-- Settings sheet -->
+  <dialog id="settings" class="glass">
+    <form method="dialog">
+      <h2>Settings</h2>
+
+      <fieldset>
+        <legend>Location</legend>
+        <div class="grid2">
+          <label>Latitude<input id="latInput" type="number" step="0.0001" min="-90" max="90" /></label>
+          <label>Longitude<input id="lonInput" type="number" step="0.0001" min="-180" max="180" /></label>
+        </div>
+        <div class="row">
+          <button type="button" id="applyLoc" class="pill">Use these</button>
+          <button type="button" id="gpsLoc" class="pill">📍 Use GPS</button>
+        </div>
+        <p class="hint" id="locHint"></p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Compass calibration</legend>
+        <p class="hint">Phone compasses point to <em>magnetic</em> north and can be off by 5–20°.
+          Point the crosshair at the real sun (do <strong>not</strong> stare at it) and tap
+          <em>Align to sun</em>, or nudge the offset by hand.</p>
+        <div class="row">
+          <button type="button" id="alignBtn" class="pill">⌖ Align to sun</button>
+          <button type="button" id="resetCal" class="pill">Reset</button>
+        </div>
+        <label>Heading offset <span id="offsetLabel">0°</span>
+          <input id="offsetSlider" type="range" min="-45" max="45" step="0.5" value="0" />
+        </label>
+      </fieldset>
+
+      <fieldset>
+        <legend>View</legend>
+        <label>Camera field of view <span id="fovLabel">65°</span>
+          <input id="fovSlider" type="range" min="40" max="110" step="1" value="65" />
+        </label>
+        <label class="check"><input id="solsticeToggle" type="checkbox" checked /> Show solstice paths (Jun &amp; Dec)</label>
+        <label class="check"><input id="gridToggle" type="checkbox" checked /> Show altitude grid</label>
+        <label class="check"><input id="dragToggle" type="checkbox" /> Manual look (drag instead of motion sensors)</label>
+      </fieldset>
+
+      <div class="row end">
+        <button class="pill active" value="close">Done</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Start screen -->
+  <div id="start">
+    <div class="start-card glass">
+      <div class="logo">☀</div>
+      <h1>AR Sun Tracker</h1>
+      <p>See the sun's position and its path across the sky through your camera.
+        Slide the date and time to see where the sun will be — perfect for planning
+        photos, gardens, solar panels or a sunny spot for lunch.</p>
+      <button id="startBtn" class="big">Start AR</button>
+      <button id="noCamBtn" class="link">Explore without camera</button>
+      <p class="fine">Uses your camera, motion sensors and location. Nothing leaves your device.<br/>
+        ⚠︎ Never look directly at the sun.</p>
+      <p id="startError" class="error" hidden></p>
+    </div>
+  </div>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

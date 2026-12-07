@@ -1,0 +1,1066 @@
+import { getSunPosition, getSunTimes } from './sun.js';
+
+// ============================================================================
+// Coordinate conventions
+//   World frame (ENU): +X = East, +Y = North, +Z = Up.
+//   Device frame (W3C DeviceOrientation): +X = right of screen, +Y = top of
+//   screen, +Z = out of the screen towards the user. The back camera looks
+//   along -Z.
+//   A quaternion `view` maps screen-frame vectors to world vectors.
+// ============================================================================
+
+const DEG = Math.PI / 180;
+const $ = (s) => document.querySelector(s);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const wrap360 = (a) => ((a % 360) + 360) % 360;
+const wrap180 = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
+
+// ---------- Quaternion helpers ({w,x,y,z}) ----------
+const qAxis = (ax, ay, az, angle) => {
+  const s = Math.sin(angle / 2);
+  return { w: Math.cos(angle / 2), x: ax * s, y: ay * s, z: az * s };
+};
+const qMul = (a, b) => ({
+  w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+  x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+  y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+  z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+});
+const qConj = (q) => ({ w: q.w, x: -q.x, y: -q.y, z: -q.z });
+const qNorm = (q) => {
+  const n = Math.hypot(q.w, q.x, q.y, q.z) || 1;
+  return { w: q.w / n, x: q.x / n, y: q.y / n, z: q.z / n };
+};
+function qRotate(q, v) {
+  // v' = q * v * q^-1 (optimised form)
+  const { w, x, y, z } = q;
+  const [vx, vy, vz] = v;
+  const tx = 2 * (y * vz - z * vy);
+  const ty = 2 * (z * vx - x * vz);
+  const tz = 2 * (x * vy - y * vx);
+  return [
+    vx + w * tx + (y * tz - z * ty),
+    vy + w * ty + (z * tx - x * tz),
+    vz + w * tz + (x * ty - y * tx),
+  ];
+}
+function qSlerp(a, b, t) {
+  let { w, x, y, z } = b;
+  let cos = a.w * w + a.x * x + a.y * y + a.z * z;
+  if (cos < 0) { cos = -cos; w = -w; x = -x; y = -y; z = -z; }
+  if (cos > 0.9995) {
+    return qNorm({ w: a.w + (w - a.w) * t, x: a.x + (x - a.x) * t, y: a.y + (y - a.y) * t, z: a.z + (z - a.z) * t });
+  }
+  const th = Math.acos(cos);
+  const s = Math.sin(th);
+  const ka = Math.sin((1 - t) * th) / s;
+  const kb = Math.sin(t * th) / s;
+  return { w: a.w * ka + w * kb, x: a.x * ka + x * kb, y: a.y * ka + y * kb, z: a.z * ka + z * kb };
+}
+
+// W3C device orientation (intrinsic Z-X'-Y'') -> device->world quaternion
+function qFromEuler(alpha, beta, gamma) {
+  return qMul(qMul(qAxis(0, 0, 1, alpha * DEG), qAxis(1, 0, 0, beta * DEG)), qAxis(0, 1, 0, gamma * DEG));
+}
+
+const dirFromAzAlt = (az, alt) => {
+  const a = az * DEG, h = alt * DEG;
+  return [Math.sin(a) * Math.cos(h), Math.cos(a) * Math.cos(h), Math.sin(h)];
+};
+const azAltFromDir = (v) => ({
+  az: wrap360(Math.atan2(v[0], v[1]) / DEG),
+  alt: Math.asin(clamp(v[2], -1, 1)) / DEG,
+});
+
+// ---------- Persistent settings ----------
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('sun.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('sun.' + k, JSON.stringify(v)); } catch { /* private mode */ } },
+};
+
+// ---------- App state ----------
+const state = {
+  lat: store.get('lat', null),
+  lon: store.get('lon', null),
+  live: true,
+  playing: false,
+  date: new Date(),
+  mode: 'drag', // 'sensor' | 'drag'
+  sensorQ: null, // latest target orientation from sensors (device->world)
+  sensorSource: '',
+  view: qAxis(1, 0, 0, Math.PI / 2), // smoothed camera->world
+  dragHeading: 180,
+  dragPitch: 20,
+  compassFix: 0, // iOS: relative-alpha -> true compass (deg about world Z)
+  compassFixReady: false,
+  headingOffset: store.get('offset', 0), // user calibration (deg)
+  fov: store.get('fov', 65), // camera field of view across the long edge
+  showSolstice: store.get('solstice', true),
+  showGrid: store.get('grid', true),
+  forceDrag: store.get('forceDrag', false),
+  cameraOn: false,
+  lastSensorTime: 0,
+};
+
+const els = {
+  video: $('#camera'),
+  canvas: $('#overlay'),
+  start: $('#start'),
+  startBtn: $('#startBtn'),
+  noCamBtn: $('#noCamBtn'),
+  startError: $('#startError'),
+  hud: $('#hud'),
+  controls: $('#controls'),
+  sunAz: $('#sunAz'),
+  sunAlt: $('#sunAlt'),
+  facing: $('#facing'),
+  status: $('#status'),
+  sunrise: $('#sunrise'),
+  noon: $('#noon'),
+  sunset: $('#sunset'),
+  daylen: $('#daylen'),
+  dateSlider: $('#dateSlider'),
+  timeSlider: $('#timeSlider'),
+  dateLabel: $('#dateLabel'),
+  timeLabel: $('#timeLabel'),
+  monthTicks: $('#monthTicks'),
+  nowBtn: $('#nowBtn'),
+  playBtn: $('#playBtn'),
+  findBtn: $('#findBtn'),
+  settings: $('#settings'),
+  settingsBtn: $('#settingsBtn'),
+  latInput: $('#latInput'),
+  lonInput: $('#lonInput'),
+  applyLoc: $('#applyLoc'),
+  gpsLoc: $('#gpsLoc'),
+  locHint: $('#locHint'),
+  alignBtn: $('#alignBtn'),
+  resetCal: $('#resetCal'),
+  offsetSlider: $('#offsetSlider'),
+  offsetLabel: $('#offsetLabel'),
+  fovSlider: $('#fovSlider'),
+  fovLabel: $('#fovLabel'),
+  solsticeToggle: $('#solsticeToggle'),
+  gridToggle: $('#gridToggle'),
+  dragToggle: $('#dragToggle'),
+  toast: $('#toast'),
+};
+const ctx = els.canvas.getContext('2d');
+
+// ---------- Utilities ----------
+let toastTimer;
+function toast(msg, ms = 2600) {
+  els.toast.textContent = msg;
+  els.toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => els.toast.classList.remove('show'), ms);
+}
+
+const fmtTime = (d) => (d ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—');
+const fmtDate = (d) => d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const COMPASS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+const compassName = (az) => COMPASS[Math.round(wrap360(az) / 22.5) % 16];
+const hasLocation = () => state.lat != null && state.lon != null;
+
+function dayOfYear(d) {
+  return Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(d.getFullYear(), 0, 0)) / 86400000);
+}
+const daysInYear = (y) => ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 366 : 365);
+
+// ============================================================================
+// Time & date sliders
+// ============================================================================
+function buildMonthTicks() {
+  const names = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+  els.monthTicks.innerHTML = names.map((n) => `<i>${n}</i>`).join('');
+}
+
+function syncSlidersFromDate() {
+  const d = state.date;
+  els.dateSlider.max = daysInYear(d.getFullYear());
+  els.dateSlider.value = dayOfYear(d);
+  els.timeSlider.value = d.getHours() * 60 + d.getMinutes();
+  updateLabels();
+}
+
+function dateFromSliders() {
+  const year = state.date.getFullYear();
+  const doy = +els.dateSlider.value;
+  const mins = +els.timeSlider.value;
+  return new Date(year, 0, doy, Math.floor(mins / 60), mins % 60);
+}
+
+function setLive(on) {
+  state.live = on;
+  els.nowBtn.classList.toggle('active', on);
+  els.nowBtn.textContent = on ? '● Live now' : '↺ Now';
+  if (on) {
+    setPlaying(false);
+    state.date = new Date();
+    syncSlidersFromDate();
+  }
+}
+
+function setPlaying(on) {
+  state.playing = on;
+  els.playBtn.classList.toggle('active', on);
+  els.playBtn.textContent = on ? '❚❚ Pause' : '▶ Play day';
+  if (on && state.live) {
+    state.live = false;
+    els.nowBtn.classList.remove('active');
+    els.nowBtn.textContent = '↺ Now';
+  }
+}
+
+function onSliderInput() {
+  if (state.live) setLive(false);
+  state.date = dateFromSliders();
+  updateLabels();
+}
+
+function updateLabels() {
+  const d = state.date;
+  els.dateLabel.textContent = fmtDate(d);
+  els.timeLabel.textContent = fmtTime(d);
+  if (!hasLocation()) return;
+  const t = getSunTimes(d, state.lat, state.lon);
+  els.sunrise.textContent = fmtTime(t.sunrise);
+  els.noon.textContent = fmtTime(t.solarNoon);
+  els.sunset.textContent = fmtTime(t.sunset);
+  if (t.sunrise && t.sunset) {
+    const mins = Math.round((t.sunset - t.sunrise) / 60000);
+    els.daylen.textContent = `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, '0')}m`;
+  } else {
+    const noonAlt = getSunPosition(t.solarNoon, state.lat, state.lon).altitude;
+    els.daylen.textContent = noonAlt > 0 ? '24h' : '0h';
+    if (!t.sunrise) els.sunrise.textContent = noonAlt > 0 ? 'none' : '—';
+    if (!t.sunset) els.sunset.textContent = noonAlt > 0 ? 'none' : '—';
+  }
+}
+
+// ============================================================================
+// Location
+// ============================================================================
+function setLocation(lat, lon, source) {
+  state.lat = lat;
+  state.lon = lon;
+  store.set('lat', lat);
+  store.set('lon', lon);
+  els.latInput.value = lat.toFixed(4);
+  els.lonInput.value = lon.toFixed(4);
+  els.locHint.textContent = `Using ${source}: ${lat.toFixed(4)}°, ${lon.toFixed(4)}°`;
+  pathCache.key = '';
+  updateLabels();
+  updateStatus();
+}
+
+function requestGPS(quiet = false) {
+  if (!('geolocation' in navigator)) {
+    if (!quiet) toast('Geolocation not available — enter your location in Settings');
+    return;
+  }
+  els.locHint.textContent = 'Locating…';
+  navigator.geolocation.getCurrentPosition(
+    (p) => {
+      setLocation(p.coords.latitude, p.coords.longitude, 'GPS');
+      if (!quiet) toast('📍 Location updated');
+    },
+    (err) => {
+      const msg = hasLocation()
+        ? 'Could not get GPS — using your last saved location'
+        : 'Location unavailable — please enter it in Settings ⚙︎';
+      els.locHint.textContent = msg;
+      toast(msg, 4000);
+      if (!hasLocation()) setLocation(51.4779, -0.0015, 'default (Greenwich)');
+      console.warn('Geolocation error', err);
+    },
+    { enableHighAccuracy: false, timeout: 15000, maximumAge: 10 * 60 * 1000 }
+  );
+}
+
+// ============================================================================
+// Camera
+// ============================================================================
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera API not available (the page must be served over HTTPS).');
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+  });
+  els.video.srcObject = stream;
+  await els.video.play().catch(() => {});
+  state.cameraOn = true;
+}
+
+// ============================================================================
+// Motion sensors
+// ============================================================================
+const screenAngle = () => (screen.orientation && typeof screen.orientation.angle === 'number'
+  ? screen.orientation.angle
+  : typeof window.orientation === 'number' ? window.orientation : 0);
+
+async function requestSensorPermission() {
+  // iOS 13+ requires an explicit permission prompt triggered by a user gesture.
+  const DOE = window.DeviceOrientationEvent;
+  if (DOE && typeof DOE.requestPermission === 'function') {
+    const res = await DOE.requestPermission();
+    if (res === 'denied') throw new Error('Motion sensor permission was denied.');
+  }
+}
+
+function forwardOf(q) {
+  return azAltFromDir(qRotate(q, [0, 0, -1]));
+}
+
+function handleOrientation(e, absoluteEvent) {
+  if (e.alpha == null || e.beta == null || e.gamma == null) return;
+  let q = qFromEuler(e.alpha, e.beta, e.gamma);
+
+  const iosHeading = typeof e.webkitCompassHeading === 'number' && !isNaN(e.webkitCompassHeading) ? e.webkitCompassHeading : null;
+  if (iosHeading != null) {
+    // iOS: alpha is relative to an arbitrary start; webkitCompassHeading is a
+    // tilt-compensated compass heading. When the phone is flat it describes the
+    // top edge; when upright it describes where the back camera points.
+    // Work out the rotation about the vertical axis that maps our relative
+    // orientation onto the compass, and low-pass it to kill jitter.
+    const flat = Math.abs(e.beta) < 45 && Math.abs(e.gamma) < 45;
+    const ref = flat ? azAltFromDir(qRotate(q, [0, 1, 0])) : forwardOf(q);
+    const fix = wrap180(ref.az - iosHeading);
+    if (!state.compassFixReady) {
+      state.compassFix = fix;
+      state.compassFixReady = true;
+    } else {
+      state.compassFix += wrap180(fix - state.compassFix) * 0.04;
+    }
+    q = qMul(qAxis(0, 0, 1, state.compassFix * DEG), q);
+    state.sensorSource = 'iOS compass';
+  } else if (absoluteEvent || e.absolute) {
+    state.sensorSource = 'absolute compass';
+  } else {
+    state.sensorSource = 'relative (no compass) — calibrate to the sun';
+  }
+
+  state.sensorQ = q;
+  state.lastSensorTime = performance.now();
+}
+
+function startSensors() {
+  return new Promise((resolve) => {
+    let resolved = false;
+    const done = (ok) => { if (!resolved) { resolved = true; resolve(ok); } };
+    const onAbs = (e) => { handleOrientation(e, true); if (e.alpha != null) done(true); };
+    const onRel = (e) => { handleOrientation(e, false); if (e.alpha != null) done(true); };
+
+    if ('ondeviceorientationabsolute' in window) {
+      window.addEventListener('deviceorientationabsolute', onAbs);
+    } else {
+      window.addEventListener('deviceorientation', onRel);
+    }
+    setTimeout(() => done(false), 1500); // desktops never fire usable events
+  });
+}
+
+// Full view orientation: world-yaw calibration * device * screen rotation.
+function targetView() {
+  if (state.mode === 'sensor' && state.sensorQ) {
+    const cal = qAxis(0, 0, 1, state.headingOffset * DEG);
+    const scr = qAxis(0, 0, 1, -screenAngle() * DEG);
+    return qMul(qMul(cal, state.sensorQ), scr);
+  }
+  // Drag mode: heading h, pitch p (equivalent to alpha=-h, beta=90+p, gamma=0)
+  return qMul(qAxis(0, 0, 1, -state.dragHeading * DEG), qAxis(1, 0, 0, (90 + state.dragPitch) * DEG));
+}
+
+function setMode(mode) {
+  state.mode = mode;
+  updateStatus();
+}
+
+// ---------- Drag / touch look (desktop, or manual mode) ----------
+function setupDrag() {
+  const pointers = new Map();
+  let pinchDist = 0;
+
+  els.canvas.addEventListener('pointerdown', (e) => {
+    els.canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+    }
+  });
+  els.canvas.addEventListener('pointermove', (e) => {
+    const prev = pointers.get(e.pointerId);
+    if (!prev || state.mode !== 'drag') { if (prev) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); return; }
+    if (pointers.size === 1) {
+      const f = focalLength();
+      state.dragHeading = wrap360(state.dragHeading - Math.atan2(e.clientX - prev.x, f) / DEG);
+      state.dragPitch = clamp(state.dragPitch + Math.atan2(e.clientY - prev.y, f) / DEG, -85, 85);
+    }
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinchDist) setFov(state.fov * (pinchDist / d));
+      pinchDist = d;
+    }
+  });
+  const end = (e) => { pointers.delete(e.pointerId); pinchDist = 0; };
+  els.canvas.addEventListener('pointerup', end);
+  els.canvas.addEventListener('pointercancel', end);
+  els.canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (state.mode === 'drag') setFov(state.fov * Math.exp(e.deltaY * 0.001));
+  }, { passive: false });
+
+  window.addEventListener('keydown', (e) => {
+    if (state.mode !== 'drag' || e.target.tagName === 'INPUT') return;
+    const step = e.shiftKey ? 10 : 2;
+    if (e.key === 'ArrowLeft') state.dragHeading = wrap360(state.dragHeading - step);
+    else if (e.key === 'ArrowRight') state.dragHeading = wrap360(state.dragHeading + step);
+    else if (e.key === 'ArrowUp') state.dragPitch = clamp(state.dragPitch + step, -85, 85);
+    else if (e.key === 'ArrowDown') state.dragPitch = clamp(state.dragPitch - step, -85, 85);
+  });
+}
+
+function setFov(v) {
+  state.fov = clamp(v, 40, 110);
+  els.fovSlider.value = Math.round(state.fov);
+  els.fovLabel.textContent = `${Math.round(state.fov)}°`;
+  store.set('fov', state.fov);
+}
+
+// ============================================================================
+// Projection
+// ============================================================================
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2.5);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  els.canvas.width = Math.round(W * DPR);
+  els.canvas.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+
+// Focal length in CSS pixels. `state.fov` is the camera's FOV across the long
+// edge of the *video frame*; object-fit: cover then scales/crops it to screen.
+function focalLength() {
+  const v = els.video;
+  if (state.cameraOn && v.videoWidth && v.videoHeight) {
+    const s = Math.max(W / v.videoWidth, H / v.videoHeight);
+    const long = Math.max(v.videoWidth, v.videoHeight);
+    return ((long / 2) / Math.tan((state.fov / 2) * DEG)) * s;
+  }
+  return (Math.max(W, H) / 2) / Math.tan((state.fov / 2) * DEG);
+}
+
+let viewInv = qConj(state.view);
+let F = 1;
+function toCam(v) {
+  const c = qRotate(viewInv, v);
+  return { x: c[0], y: c[1], fwd: -c[2] };
+}
+function project(v, minFwd = 0.02) {
+  const c = toCam(v);
+  if (c.fwd < minFwd) return null;
+  return { x: W / 2 + (c.x / c.fwd) * F, y: H / 2 - (c.y / c.fwd) * F, fwd: c.fwd };
+}
+
+// Draws a polyline through world directions, breaking where points go behind
+// the camera or jump implausibly far across the screen.
+function strokeWorldPath(dirs, maxJump = Math.max(W, H) * 1.5) {
+  ctx.beginPath();
+  let pen = false, last = null;
+  for (const d of dirs) {
+    const p = d && project(d);
+    if (!p) { pen = false; last = null; continue; }
+    if (pen && last && Math.hypot(p.x - last.x, p.y - last.y) > maxJump) pen = false;
+    if (pen) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y);
+    pen = true;
+    last = p;
+  }
+  ctx.stroke();
+}
+
+// ============================================================================
+// Sun path cache
+// ============================================================================
+const pathCache = { key: '', today: [], hours: [], summer: [], winter: [] };
+
+function computePath(y, m, d) {
+  const pts = [];
+  for (let min = 0; min <= 1440; min += 5) {
+    const t = new Date(y, m, d, 0, min);
+    const p = getSunPosition(t, state.lat, state.lon);
+    pts.push({ dir: dirFromAzAlt(p.azimuth, p.altitude), alt: p.altitude, min });
+  }
+  return pts;
+}
+
+function ensurePaths() {
+  const d = state.date;
+  const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}|${state.lat}|${state.lon}`;
+  if (pathCache.key === key) return;
+  pathCache.key = key;
+  pathCache.today = computePath(d.getFullYear(), d.getMonth(), d.getDate());
+  pathCache.hours = [];
+  for (let h = 0; h < 24; h++) {
+    const t = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h);
+    const p = getSunPosition(t, state.lat, state.lon);
+    pathCache.hours.push({ h, dir: dirFromAzAlt(p.azimuth, p.altitude), alt: p.altitude });
+  }
+  pathCache.summer = computePath(d.getFullYear(), 5, 21);
+  pathCache.winter = computePath(d.getFullYear(), 11, 21);
+}
+
+// ============================================================================
+// Rendering
+// ============================================================================
+function skyColor(alt) {
+  // Background used when the camera is off: a sky that follows the sun.
+  if (alt > 10) return ['#3a8bd6', '#9fd3ff'];
+  if (alt > 0) return ['#38549a', '#f6a96b'];
+  if (alt > -6) return ['#1d2552', '#c46a6a'];
+  if (alt > -12) return ['#0e1433', '#3b3263'];
+  return ['#050816', '#101a3a'];
+}
+
+function drawBackground(sunAlt) {
+  if (state.cameraOn) { ctx.clearRect(0, 0, W, H); return; }
+  const [top, bottom] = skyColor(sunAlt);
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, top);
+  sky.addColorStop(1, bottom);
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H);
+
+  // Ground: the horizon projects to a straight line (pinhole camera), so take
+  // two points on it and fill the half-plane on the ground side.
+  const look = forwardOf(state.view);
+  const a = project(dirFromAzAlt(look.az - 20, 0), 0.01);
+  const b = project(dirFromAzAlt(look.az + 20, 0), 0.01);
+  ctx.fillStyle = 'rgba(20, 28, 22, 0.92)';
+  if (!a || !b) {
+    if (look.alt < 0) ctx.fillRect(0, 0, W, H); // looking straight down
+    return;
+  }
+  let dx = b.x - a.x, dy = b.y - a.y;
+  const n = Math.hypot(dx, dy) || 1;
+  dx /= n; dy /= n;
+  // Normal pointing towards the ground: test with a point below the horizon.
+  const g = project(dirFromAzAlt(look.az, -30), 0.01) || project(dirFromAzAlt(look.az, -5), 0.01);
+  let nx = -dy, ny = dx;
+  if (g && (g.x - a.x) * nx + (g.y - a.y) * ny < 0) { nx = -nx; ny = -ny; }
+  else if (!g && ny < 0) { nx = -nx; ny = -ny; }
+  const L = (W + H) * 2;
+  ctx.beginPath();
+  ctx.moveTo(a.x - dx * L, a.y - dy * L);
+  ctx.lineTo(a.x + dx * L, a.y + dy * L);
+  ctx.lineTo(a.x + dx * L + nx * L, a.y + dy * L + ny * L);
+  ctx.lineTo(a.x - dx * L + nx * L, a.y - dy * L + ny * L);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawGrid() {
+  ctx.lineWidth = 1;
+  // Altitude circles
+  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+  ctx.setLineDash([3, 6]);
+  for (const alt of [15, 30, 45, 60, 75]) {
+    const dirs = [];
+    for (let az = 0; az <= 360; az += 3) dirs.push(dirFromAzAlt(az, alt));
+    strokeWorldPath(dirs);
+  }
+  // Azimuth meridians
+  for (let az = 0; az < 360; az += 30) {
+    const dirs = [];
+    for (let alt = 0; alt <= 88; alt += 4) dirs.push(dirFromAzAlt(az, alt));
+    strokeWorldPath(dirs);
+  }
+  ctx.setLineDash([]);
+  // Altitude labels along the meridian closest to where we look
+  const look = forwardOf(state.view);
+  const labelAz = Math.round(look.az / 30) * 30;
+  ctx.font = '600 11px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  for (const alt of [15, 30, 45, 60, 75]) {
+    const p = project(dirFromAzAlt(labelAz + 1, alt));
+    if (p) ctx.fillText(`${alt}°`, p.x + 3, p.y);
+  }
+}
+
+function drawHorizon() {
+  const dirs = [];
+  for (let az = 0; az <= 360; az += 1) dirs.push(dirFromAzAlt(az, 0));
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+  ctx.shadowColor = 'rgba(0,0,0,0.6)';
+  ctx.shadowBlur = 4;
+  strokeWorldPath(dirs);
+  ctx.shadowBlur = 0;
+
+  // Ticks + compass labels
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  for (let az = 0; az < 360; az += 15) {
+    const p = project(dirFromAzAlt(az, 0));
+    if (!p || p.x < -40 || p.x > W + 40) continue;
+    const major = az % 45 === 0;
+    const q = project(dirFromAzAlt(az, major ? 2.5 : 1.2));
+    if (q) {
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.9)';
+      ctx.lineWidth = major ? 2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(q.x, q.y);
+      ctx.stroke();
+    }
+    const lp = project(dirFromAzAlt(az, major ? 3.5 : 2));
+    if (!lp) continue;
+    if (major) {
+      const name = COMPASS[az / 22.5];
+      ctx.font = `700 ${az % 90 === 0 ? 20 : 15}px system-ui, sans-serif`;
+      ctx.fillStyle = az === 0 ? '#ff6b6b' : '#e0f2fe';
+      ctx.shadowColor = 'rgba(0,0,0,0.8)';
+      ctx.shadowBlur = 6;
+      ctx.fillText(name, lp.x, lp.y);
+      ctx.shadowBlur = 0;
+    } else {
+      ctx.font = '500 11px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(224, 242, 254, 0.7)';
+      ctx.fillText(`${az}°`, lp.x, lp.y);
+    }
+  }
+}
+
+function drawSolstice() {
+  const draw = (pts, color, label) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([2, 5]);
+    strokeWorldPath(pts.map((p) => (p.alt > -2 ? p.dir : null)));
+    ctx.setLineDash([]);
+    // Label at the highest point
+    const top = pts.reduce((a, b) => (b.alt > a.alt ? b : a));
+    if (top.alt > 0) {
+      const p = project(top.dir);
+      if (p) {
+        ctx.font = '600 11px system-ui, sans-serif';
+        ctx.fillStyle = color;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(label, p.x, p.y - 4);
+      }
+    }
+  };
+  draw(pathCache.summer, 'rgba(255, 150, 90, 0.75)', 'Jun 21');
+  draw(pathCache.winter, 'rgba(150, 190, 255, 0.75)', 'Dec 21');
+}
+
+function drawSunPath() {
+  const pts = pathCache.today;
+  // Below horizon: faint dashed
+  ctx.lineWidth = 2;
+  ctx.setLineDash([4, 6]);
+  ctx.strokeStyle = 'rgba(255, 200, 61, 0.3)';
+  strokeWorldPath(pts.map((p) => (p.alt <= 0 ? p.dir : null)));
+  ctx.setLineDash([]);
+  // Above horizon: bright glowing arc
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = 'rgba(255, 200, 61, 0.95)';
+  ctx.shadowColor = 'rgba(255, 170, 0, 0.9)';
+  ctx.shadowBlur = 10;
+  strokeWorldPath(pts.map((p, i) => (p.alt > 0 || (pts[i + 1] && pts[i + 1].alt > 0) || (pts[i - 1] && pts[i - 1].alt > 0) ? p.dir : null)));
+  ctx.shadowBlur = 0;
+
+  // Hour markers
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const hp of pathCache.hours) {
+    if (hp.alt < -8) continue;
+    const p = project(hp.dir);
+    if (!p) continue;
+    const above = hp.alt > 0;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, above ? 4.5 : 3, 0, Math.PI * 2);
+    ctx.fillStyle = above ? '#fff3c4' : 'rgba(255, 220, 140, 0.45)';
+    ctx.fill();
+    ctx.font = `700 ${above ? 13 : 11}px system-ui, sans-serif`;
+    ctx.fillStyle = above ? '#fff' : 'rgba(255,255,255,0.5)';
+    ctx.shadowColor = 'rgba(0,0,0,0.85)';
+    ctx.shadowBlur = 5;
+    const label = new Date(2000, 0, 1, hp.h).toLocaleTimeString([], { hour: 'numeric' });
+    ctx.fillText(label, p.x, p.y - 14);
+    ctx.shadowBlur = 0;
+  }
+}
+
+function drawSun(sun, t) {
+  const dir = dirFromAzAlt(sun.azimuth, sun.altitude);
+  const p = project(dir);
+  const below = sun.altitude < -0.833;
+  if (p && p.x > -60 && p.x < W + 60 && p.y > -60 && p.y < H + 60) {
+    const pulse = 1 + 0.06 * Math.sin(t / 400);
+    const r = 22 * pulse;
+    // Glow
+    const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 3.2);
+    g.addColorStop(0, below ? 'rgba(255,180,80,0.35)' : 'rgba(255,230,140,0.85)');
+    g.addColorStop(0.35, below ? 'rgba(255,140,40,0.15)' : 'rgba(255,190,60,0.45)');
+    g.addColorStop(1, 'rgba(255,160,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r * 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    // Rays
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(t / 6000);
+    ctx.strokeStyle = below ? 'rgba(255,200,100,0.4)' : 'rgba(255,220,120,0.95)';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 12; i++) {
+      ctx.rotate(Math.PI / 6);
+      ctx.beginPath();
+      ctx.moveTo(r + 6, 0);
+      ctx.lineTo(r + (i % 2 ? 12 : 18), 0);
+      ctx.stroke();
+    }
+    ctx.restore();
+    // Disc
+    const d = ctx.createRadialGradient(p.x - r * 0.3, p.y - r * 0.3, 1, p.x, p.y, r);
+    d.addColorStop(0, '#fffbe6');
+    d.addColorStop(0.6, below ? '#d98a3a' : '#ffd24a');
+    d.addColorStop(1, below ? '#a0522d' : '#ff9f1c');
+    ctx.fillStyle = d;
+    ctx.globalAlpha = below ? 0.6 : 1;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.stroke();
+
+    // Label
+    ctx.font = '700 13px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#fff';
+    ctx.shadowColor = 'rgba(0,0,0,0.9)';
+    ctx.shadowBlur = 6;
+    const lbl = `${fmtTime(state.date)}${below ? ' · below horizon' : ''}`;
+    ctx.fillText(lbl, p.x, p.y + r + 22);
+    ctx.shadowBlur = 0;
+    return true;
+  }
+  drawOffscreenArrow(dir, sun);
+  return false;
+}
+
+function drawOffscreenArrow(dir, sun) {
+  const c = toCam(dir);
+  // Direction on screen towards the sun (works even if it's behind us).
+  let dx = c.x, dy = -c.y;
+  if (c.fwd < 0 && Math.hypot(dx, dy) < 1e-3) dy = 1;
+  const len = Math.hypot(dx, dy) || 1;
+  dx /= len; dy /= len;
+  const margin = 46;
+  const topPad = 110, botPad = Math.min(H * 0.45, 330);
+  const cx = W / 2, cy = H / 2;
+  const kx = dx !== 0 ? ((dx > 0 ? W - margin : margin) - cx) / dx : Infinity;
+  const ky = dy !== 0 ? ((dy > 0 ? H - botPad : topPad) - cy) / dy : Infinity;
+  const k = Math.max(0, Math.min(kx, ky));
+  const x = cx + dx * k, y = cy + dy * k;
+  const ang = Math.atan2(dy, dx);
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(ang);
+  ctx.fillStyle = 'rgba(255, 200, 61, 0.95)';
+  ctx.shadowColor = 'rgba(0,0,0,0.6)';
+  ctx.shadowBlur = 8;
+  ctx.beginPath();
+  ctx.moveTo(22, 0);
+  ctx.lineTo(-10, -15);
+  ctx.lineTo(-4, 0);
+  ctx.lineTo(-10, 15);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  const look = forwardOf(state.view);
+  const turn = wrap180(sun.azimuth - look.az);
+  ctx.font = '700 13px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = 'rgba(0,0,0,0.9)';
+  ctx.shadowBlur = 6;
+  const lx = clamp(x - dx * 52, 60, W - 60);
+  const ly = clamp(y - dy * 36, topPad - 10, H - 40);
+  const tilt = sun.altitude - look.alt;
+  const text = Math.abs(turn) < 12
+    ? `☀ ${Math.abs(Math.round(tilt))}° ${tilt >= 0 ? '↑' : '↓'}`
+    : `☀ ${Math.abs(Math.round(turn))}° ${turn >= 0 ? '→' : '←'}`;
+  ctx.fillText(text, lx, ly);
+  ctx.shadowBlur = 0;
+}
+
+function drawCrosshair() {
+  const cx = W / 2, cy = H / 2;
+  ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(cx - 14, cy); ctx.lineTo(cx - 5, cy);
+  ctx.moveTo(cx + 5, cy); ctx.lineTo(cx + 14, cy);
+  ctx.moveTo(cx, cy - 14); ctx.lineTo(cx, cy - 5);
+  ctx.moveTo(cx, cy + 5); ctx.lineTo(cx, cy + 14);
+  ctx.stroke();
+}
+
+// ============================================================================
+// Main loop
+// ============================================================================
+let lastFrame = performance.now();
+let lastHud = 0;
+
+function frame(t) {
+  const dt = Math.min(0.1, (t - lastFrame) / 1000);
+  lastFrame = t;
+
+  // Time progression
+  if (state.live) {
+    const now = new Date();
+    if (now.getMinutes() !== state.date.getMinutes() || now.getDate() !== state.date.getDate()) {
+      state.date = now;
+      syncSlidersFromDate();
+    } else {
+      state.date = now;
+    }
+  } else if (state.playing) {
+    // One hour of sun movement per second
+    const next = new Date(state.date.getTime() + dt * 3600 * 1000);
+    // Loop within the selected day
+    if (next.getDate() !== state.date.getDate()) {
+      next.setTime(new Date(state.date.getFullYear(), state.date.getMonth(), state.date.getDate()).getTime());
+    }
+    state.date = next;
+    syncSlidersFromDate();
+  }
+
+  // Orientation (smoothed)
+  const target = targetView();
+  state.view = qSlerp(state.view, target, state.mode === 'sensor' ? 0.22 : 0.5);
+  viewInv = qConj(state.view);
+  F = focalLength();
+
+  if (!hasLocation()) {
+    drawBackground(-20);
+    drawHorizon();
+    drawCrosshair();
+    requestAnimationFrame(frame);
+    return;
+  }
+
+  ensurePaths();
+  const sun = getSunPosition(state.date, state.lat, state.lon);
+
+  drawBackground(sun.altitude);
+  if (state.showGrid) drawGrid();
+  drawHorizon();
+  if (state.showSolstice) drawSolstice();
+  drawSunPath();
+  drawSun(sun, t);
+  drawCrosshair();
+
+  if (t - lastHud > 120) {
+    lastHud = t;
+    els.sunAz.textContent = `${sun.azimuth.toFixed(1)}° ${compassName(sun.azimuth)}`;
+    els.sunAlt.textContent = `${sun.altitude.toFixed(1)}°`;
+    const look = forwardOf(state.view);
+    els.facing.textContent = `${Math.round(look.az)}° ${compassName(look.az)}`;
+    if (state.mode === 'sensor' && t - state.lastSensorTime > 3000) {
+      els.status.textContent = '⚠︎ Motion sensors stopped responding';
+    }
+  }
+
+  requestAnimationFrame(frame);
+}
+
+function updateStatus() {
+  const parts = [];
+  if (hasLocation()) parts.push(`📍 ${state.lat.toFixed(2)}°, ${state.lon.toFixed(2)}°`);
+  if (state.mode === 'sensor') parts.push(`🧭 ${state.sensorSource || 'sensors'}`);
+  else parts.push('🖐 drag to look');
+  if (!state.cameraOn) parts.push('no camera');
+  els.status.textContent = parts.join('  ·  ');
+}
+
+// ============================================================================
+// Startup
+// ============================================================================
+async function launch(withCamera) {
+  els.startError.hidden = true;
+  const problems = [];
+
+  // Motion permission must be requested synchronously inside the tap on iOS,
+  // so kick it off before awaiting anything else.
+  let permError = '';
+  const sensorPerm = withCamera && !state.forceDrag
+    ? requestSensorPermission().catch((e) => { permError = e.message; })
+    : Promise.resolve();
+
+  if (withCamera) {
+    try {
+      await startCamera();
+    } catch (e) {
+      problems.push(e.name === 'NotAllowedError' ? 'Camera permission was denied.' : `Camera: ${e.message}`);
+    }
+  }
+  await sensorPerm;
+
+  els.start.classList.add('hidden');
+  els.hud.hidden = false;
+  els.controls.hidden = false;
+
+  if (hasLocation()) setLocation(state.lat, state.lon, 'saved location');
+  requestGPS(true);
+
+  let sensorsOk = false;
+  // Some browsers report "denied"/"prompt" yet still deliver events, so we
+  // always listen and decide based on whether real data arrives.
+  if (withCamera && !state.forceDrag) sensorsOk = await startSensors();
+  setMode(sensorsOk ? 'sensor' : 'drag');
+  if (!sensorsOk && permError) problems.push(permError);
+
+  if (!sensorsOk && hasLocation()) {
+    const s = getSunPosition(state.date, state.lat, state.lon);
+    state.dragHeading = s.azimuth;
+    state.dragPitch = clamp(s.altitude, -10, 60);
+  }
+
+  if (problems.length) toast(problems.join(' '), 5000);
+  else if (!sensorsOk && withCamera) toast('No motion sensors found — drag to look around', 4000);
+  else if (sensorsOk) toast('Point your phone at the sky ☀', 2500);
+  updateStatus();
+}
+
+function findSun() {
+  if (!hasLocation()) return;
+  const s = getSunPosition(state.date, state.lat, state.lon);
+  if (state.mode === 'drag') {
+    state.dragHeading = s.azimuth;
+    state.dragPitch = clamp(s.altitude, -80, 80);
+    if (s.altitude < -0.833) toast('The sun is below the horizon at this time');
+  } else {
+    const look = forwardOf(state.view);
+    const turn = wrap180(s.azimuth - look.az);
+    const tilt = s.altitude - look.alt;
+    toast(`Turn ${Math.abs(Math.round(turn))}° ${turn >= 0 ? 'right →' : '← left'}, tilt ${Math.abs(Math.round(tilt))}° ${tilt >= 0 ? 'up ↑' : 'down ↓'}`, 3500);
+  }
+}
+
+function alignToSun() {
+  if (state.mode !== 'sensor') { toast('Calibration needs motion sensors'); return; }
+  if (!hasLocation()) return;
+  const real = getSunPosition(new Date(), state.lat, state.lon); // the *actual* sun right now
+  if (real.altitude < -1) { toast('The sun is below the horizon right now — use the manual offset'); return; }
+  const look = forwardOf(state.view);
+  state.headingOffset = clamp(wrap180(state.headingOffset + (look.az - real.azimuth)), -45, 45);
+  store.set('offset', state.headingOffset);
+  els.offsetSlider.value = state.headingOffset;
+  els.offsetLabel.textContent = `${state.headingOffset.toFixed(1)}°`;
+  toast(`Compass aligned (${state.headingOffset >= 0 ? '+' : ''}${state.headingOffset.toFixed(1)}°)`);
+}
+
+function init() {
+  resize();
+  window.addEventListener('resize', resize);
+  screen.orientation?.addEventListener?.('change', resize);
+
+  buildMonthTicks();
+  syncSlidersFromDate();
+
+  // Settings UI initial values
+  setFov(state.fov);
+  els.offsetSlider.value = state.headingOffset;
+  els.offsetLabel.textContent = `${state.headingOffset.toFixed(1)}°`;
+  els.solsticeToggle.checked = state.showSolstice;
+  els.gridToggle.checked = state.showGrid;
+  els.dragToggle.checked = state.forceDrag;
+  if (hasLocation()) {
+    els.latInput.value = state.lat.toFixed(4);
+    els.lonInput.value = state.lon.toFixed(4);
+  }
+
+  // Sliders
+  els.dateSlider.addEventListener('input', onSliderInput);
+  els.timeSlider.addEventListener('input', onSliderInput);
+  els.nowBtn.addEventListener('click', () => setLive(true));
+  els.playBtn.addEventListener('click', () => setPlaying(!state.playing));
+  els.findBtn.addEventListener('click', findSun);
+
+  // Settings
+  els.settingsBtn.addEventListener('click', () => els.settings.showModal());
+  els.applyLoc.addEventListener('click', () => {
+    const lat = parseFloat(els.latInput.value), lon = parseFloat(els.lonInput.value);
+    if (isFinite(lat) && isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+      setLocation(lat, lon, 'manual location');
+      toast('Location set');
+    } else toast('Please enter a valid latitude (−90…90) and longitude (−180…180)');
+  });
+  els.gpsLoc.addEventListener('click', () => requestGPS(false));
+  els.alignBtn.addEventListener('click', () => { els.settings.close(); alignToSun(); });
+  els.resetCal.addEventListener('click', () => {
+    state.headingOffset = 0;
+    store.set('offset', 0);
+    els.offsetSlider.value = 0;
+    els.offsetLabel.textContent = '0.0°';
+  });
+  els.offsetSlider.addEventListener('input', () => {
+    state.headingOffset = +els.offsetSlider.value;
+    els.offsetLabel.textContent = `${state.headingOffset.toFixed(1)}°`;
+    store.set('offset', state.headingOffset);
+  });
+  els.fovSlider.addEventListener('input', () => setFov(+els.fovSlider.value));
+  els.solsticeToggle.addEventListener('change', () => { state.showSolstice = els.solsticeToggle.checked; store.set('solstice', state.showSolstice); });
+  els.gridToggle.addEventListener('change', () => { state.showGrid = els.gridToggle.checked; store.set('grid', state.showGrid); });
+  els.dragToggle.addEventListener('change', async () => {
+    state.forceDrag = els.dragToggle.checked;
+    store.set('forceDrag', state.forceDrag);
+    if (state.forceDrag) {
+      const look = forwardOf(state.view);
+      state.dragHeading = look.az;
+      state.dragPitch = clamp(look.alt, -85, 85);
+      setMode('drag');
+    } else if (state.sensorQ) {
+      setMode('sensor');
+    } else {
+      try { await requestSensorPermission(); } catch { /* ignore */ }
+      setMode((await startSensors()) ? 'sensor' : 'drag');
+    }
+  });
+
+  setupDrag();
+
+  els.startBtn.addEventListener('click', () => launch(true));
+  els.noCamBtn.addEventListener('click', () => launch(false));
+
+  if (!window.isSecureContext) {
+    els.startError.hidden = false;
+    els.startError.textContent = 'This page is not served over HTTPS, so the camera and sensors are blocked. Open it via https:// (or localhost).';
+  }
+
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+
+  requestAnimationFrame(frame);
+}
+
+
+init();
