@@ -63,7 +63,6 @@
     <div class="buttons">
       <button id="nowBtn" class="pill active">● Live now</button>
       <button id="playBtn" class="pill">▶ Play day</button>
-      <button id="findBtn" class="pill">☀ Find sun</button>
     </div>
   </section>
 
@@ -84,9 +83,7 @@
     <button class="tool" data-toggle="hud" aria-label="Sun info"><span class="ico">ⓘ</span><span class="txt">Info</span></button>
     <button class="tool" data-toggle="controls" aria-label="Date and time"><span class="ico">🕒</span><span class="txt" id="toolTime">Time</span></button>
     <button class="tool" data-toggle="layers" aria-label="Layers"><span class="ico">◫</span><span class="txt">Layers</span></button>
-    <button class="tool" id="toolFind" aria-label="Find the sun"><span class="ico">☀</span><span class="txt">Find</span></button>
     <button class="tool" id="settingsBtn" aria-label="Settings"><span class="ico">⚙︎</span><span class="txt">Settings</span></button>
-    <button class="tool" id="fsBtn" aria-label="Full screen"><span class="ico">⛶</span><span class="txt">Full</span></button>
     <button class="tool" id="hideBtn" aria-label="Hide all controls"><span class="ico">◉</span><span class="txt">Hide</span></button>
   </nav>
   <button id="showUiBtn" aria-label="Show controls" hidden>☰</button>
@@ -94,19 +91,22 @@
   <!-- Settings sheet -->
   <dialog id="settings" class="glass">
     <form method="dialog">
-      <h2>Settings</h2>
+      <h2 tabindex="-1" autofocus>Settings</h2>
 
       <fieldset>
         <legend>Location</legend>
-        <div class="grid2">
-          <label>Latitude<input id="latInput" type="number" step="0.0001" min="-90" max="90" /></label>
-          <label>Longitude<input id="lonInput" type="number" step="0.0001" min="-180" max="180" /></label>
-        </div>
-        <div class="row">
-          <button type="button" id="applyLoc" class="pill">Use these</button>
-          <button type="button" id="gpsLoc" class="pill">📍 Use GPS</button>
-        </div>
         <p class="hint" id="locHint"></p>
+        <div class="row">
+          <button type="button" id="gpsLoc" class="pill">📍 Update from GPS</button>
+        </div>
+        <details>
+          <summary>Enter coordinates manually</summary>
+          <div class="grid2">
+            <label>Latitude<input id="latInput" type="text" inputmode="decimal" autocomplete="off" tabindex="-1" /></label>
+            <label>Longitude<input id="lonInput" type="text" inputmode="decimal" autocomplete="off" tabindex="-1" /></label>
+          </div>
+          <button type="button" id="applyLoc" class="pill">Use these</button>
+        </details>
       </fieldset>
 
       <fieldset>
@@ -149,6 +149,8 @@
       <button id="noCamBtn" class="link">Explore without camera</button>
       <p class="fine">Uses your camera, motion sensors and location. Nothing leaves your device.<br/>
         ⚠︎ Never look directly at the sun.</p>
+      <p id="startHint" class="fine" hidden>📱 iPhone tip: tap Share → <strong>Add to Home Screen</strong> and open it from there
+        for true full screen and fewer permission questions.</p>
       <p id="startError" class="error" hidden></p>
     </div>
   </div>

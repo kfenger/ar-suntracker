@@ -113,6 +113,7 @@ const els = {
   startBtn: $('#startBtn'),
   noCamBtn: $('#noCamBtn'),
   startError: $('#startError'),
+  startHint: $('#startHint'),
   hud: $('#hud'),
   controls: $('#controls'),
   sunAz: $('#sunAz'),
@@ -130,7 +131,6 @@ const els = {
   monthTicks: $('#monthTicks'),
   nowBtn: $('#nowBtn'),
   playBtn: $('#playBtn'),
-  findBtn: $('#findBtn'),
   settings: $('#settings'),
   settingsBtn: $('#settingsBtn'),
   latInput: $('#latInput'),
@@ -147,8 +147,6 @@ const els = {
   layers: $('#layers'),
   toolbar: $('#toolbar'),
   toolTime: $('#toolTime'),
-  toolFind: $('#toolFind'),
-  fsBtn: $('#fsBtn'),
   hideBtn: $('#hideBtn'),
   showUiBtn: $('#showUiBtn'),
   dragToggle: $('#dragToggle'),
@@ -265,6 +263,19 @@ function setLocation(lat, lon, source) {
   updateStatus();
 }
 
+async function permissionState(name) {
+  try { return (await navigator.permissions.query({ name })).state; } catch { return 'unknown'; }
+}
+
+// On normal launches we only touch GPS when it won't nag the user: if the
+// browser already granted it, or if we have no (or a very old) saved location.
+async function autoLocate() {
+  const st = await permissionState('geolocation');
+  const age = Date.now() - store.get('locTime', 0);
+  if (st === 'denied') { if (!hasLocation()) setLocation(51.4779, -0.0015, 'default (Greenwich)'); return; }
+  if (st === 'granted' || !hasLocation() || age > 7 * 86400000) requestGPS(true);
+}
+
 function requestGPS(quiet = false) {
   if (!('geolocation' in navigator)) {
     if (!quiet) toast('Geolocation not available — enter your location in Settings');
@@ -274,6 +285,7 @@ function requestGPS(quiet = false) {
   navigator.geolocation.getCurrentPosition(
     (p) => {
       setLocation(p.coords.latitude, p.coords.longitude, 'GPS');
+      store.set('locTime', Date.now());
       if (!quiet) toast('📍 Location updated');
     },
     (err) => {
@@ -351,25 +363,40 @@ function handleOrientation(e, absoluteEvent) {
     state.sensorSource = 'relative (no compass) — calibrate to the sun';
   }
 
+  const first = !state.sensorQ;
   state.sensorQ = q;
   state.lastSensorTime = performance.now();
+  if (first && state.mode === 'drag' && !state.forceDrag && sensorsWanted) setMode('sensor');
 }
 
-function startSensors() {
-  return new Promise((resolve) => {
-    let resolved = false;
-    const done = (ok) => { if (!resolved) { resolved = true; resolve(ok); } };
-    const onAbs = (e) => { handleOrientation(e, true); if (e.alpha != null) done(true); };
-    const onRel = (e) => { handleOrientation(e, false); if (e.alpha != null) done(true); };
-
-    if ('ondeviceorientationabsolute' in window) {
-      window.addEventListener('deviceorientationabsolute', onAbs);
-    } else {
-      window.addEventListener('deviceorientation', onRel);
-    }
-    setTimeout(() => done(false), 1500); // desktops never fire usable events
+let sensorsListening = false;
+let sensorsWanted = false;
+function listenSensors() {
+  if (sensorsListening) return;
+  sensorsListening = true;
+  // Listen to both: Android Chrome gives true-north data on the "absolute"
+  // event, iOS only fires the plain one (with webkitCompassHeading).
+  let lastAbs = -1e9;
+  window.addEventListener('deviceorientationabsolute', (e) => {
+    if (e.alpha == null) return;
+    lastAbs = performance.now();
+    handleOrientation(e, true);
+  });
+  window.addEventListener('deviceorientation', (e) => {
+    if (performance.now() - lastAbs < 1000) return; // prefer the absolute stream
+    handleOrientation(e, false);
   });
 }
+
+// Resolves true as soon as real orientation data arrives, false after `ms`.
+async function startSensors(ms = 1500) {
+  listenSensors();
+  const t0 = performance.now();
+  while (!state.sensorQ && performance.now() - t0 < ms) await new Promise((r) => setTimeout(r, 100));
+  return !!state.sensorQ;
+}
+
+const needsMotionPermission = () => typeof window.DeviceOrientationEvent?.requestPermission === 'function';
 
 // Full view orientation: world-yaw calibration * device * screen rotation.
 function targetView() {
@@ -446,9 +473,10 @@ function setFov(v) {
 // ============================================================================
 let W = 0, H = 0, DPR = 1;
 function resize() {
-  DPR = Math.min(window.devicePixelRatio || 1, 2.5);
-  W = window.innerWidth;
-  H = window.innerHeight;
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  const r = els.canvas.getBoundingClientRect();
+  W = Math.round(r.width) || window.innerWidth;
+  H = Math.round(r.height) || window.innerHeight;
   els.canvas.width = Math.round(W * DPR);
   els.canvas.height = Math.round(H * DPR);
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -538,7 +566,19 @@ function skyColor(alt) {
 }
 
 function drawBackground(sunAlt) {
-  if (state.cameraOn) { ctx.clearRect(0, 0, W, H); return; }
+  if (state.cameraOn) {
+    // Paint the camera frame ourselves: always edge-to-edge and pixel-aligned
+    // with the overlay, and immune to iOS resizing the <video> layer.
+    const v = els.video;
+    if (v.readyState >= 2 && v.videoWidth) {
+      const s = Math.max(W / v.videoWidth, H / v.videoHeight);
+      const dw = v.videoWidth * s, dh = v.videoHeight * s;
+      ctx.drawImage(v, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    } else {
+      ctx.clearRect(0, 0, W, H);
+    }
+    return;
+  }
   const [top, bottom] = skyColor(sunAlt);
   const sky = ctx.createLinearGradient(0, 0, 0, H);
   sky.addColorStop(0, top);
@@ -938,39 +978,58 @@ function updateStatus() {
 // ============================================================================
 // Startup
 // ============================================================================
-async function launch(withCamera) {
+// Things browsers only allow inside a tap (fullscreen, iOS motion
+// permission) run on the next tap anywhere.
+const gestureTasks = new Map();
+let gestureUsedAt = 0;
+function onNextTap(key, fn) { gestureTasks.set(key, fn); }
+document.addEventListener('click', () => {
+  if (!gestureTasks.size) return;
+  gestureUsedAt = performance.now();
+  const tasks = [...gestureTasks.values()];
+  gestureTasks.clear();
+  for (const fn of tasks) fn();
+}, true);
+
+async function launch(withCamera, fromTap) {
   els.startError.hidden = true;
   const problems = [];
+  store.set('started', { camera: withCamera });
 
-  // Motion permission must be requested synchronously inside the tap on iOS,
-  // so kick it off before awaiting anything else.
+  // Motion permission (iOS) and fullscreen must be requested synchronously
+  // inside the tap, so kick them off before awaiting anything else.
   let permError = '';
-  const sensorPerm = withCamera && !state.forceDrag
+  sensorsWanted = withCamera && !state.forceDrag;
+  const sensorPerm = fromTap && sensorsWanted
     ? requestSensorPermission().catch((e) => { permError = e.message; })
     : Promise.resolve();
-
-  if (withCamera) {
-    try {
-      await startCamera();
-    } catch (e) {
-      problems.push(e.name === 'NotAllowedError' ? 'Camera permission was denied.' : `Camera: ${e.message}`);
-    }
-  }
-  await sensorPerm;
+  if (fromTap) enterFullscreen();
+  else onNextTap('fs', enterFullscreen);
 
   els.start.classList.add('hidden');
   els.toolbar.hidden = false;
   applyUi();
 
   if (hasLocation()) setLocation(state.lat, state.lon, 'saved location');
-  requestGPS(true);
+  autoLocate();
+
+  if (withCamera) {
+    try {
+      await startCamera();
+    } catch (e) {
+      problems.push(e.name === 'NotAllowedError'
+        ? 'Camera blocked — allow it in your browser\'s site settings.'
+        : `Camera: ${e.message}`);
+    }
+  }
+  await sensorPerm;
 
   let sensorsOk = false;
   // Some browsers report "denied"/"prompt" yet still deliver events, so we
   // always listen and decide based on whether real data arrives.
-  if (withCamera && !state.forceDrag) sensorsOk = await startSensors();
-  setMode(sensorsOk ? 'sensor' : 'drag');
-  if (!sensorsOk && permError) problems.push(permError);
+  if (sensorsWanted) sensorsOk = await startSensors();
+  if (!state.sensorQ) setMode('drag');
+  sensorsOk = !!state.sensorQ;
 
   if (!sensorsOk && hasLocation()) {
     const s = getSunPosition(state.date, state.lat, state.lon);
@@ -978,25 +1037,18 @@ async function launch(withCamera) {
     state.dragPitch = clamp(s.altitude, -10, 60);
   }
 
-  if (problems.length) toast(problems.join(' '), 5000);
-  else if (!sensorsOk && withCamera) toast('No motion sensors found — drag to look around', 4000);
-  else if (sensorsOk) toast('Point your phone at the sky ☀', 2500);
-  updateStatus();
-}
-
-function findSun() {
-  if (!hasLocation()) return;
-  const s = getSunPosition(state.date, state.lat, state.lon);
-  if (state.mode === 'drag') {
-    state.dragHeading = s.azimuth;
-    state.dragPitch = clamp(s.altitude, -80, 80);
-    if (s.altitude < -0.833) toast('The sun is below the horizon at this time');
-  } else {
-    const look = forwardOf(state.view);
-    const turn = wrap180(s.azimuth - look.az);
-    const tilt = s.altitude - look.alt;
-    toast(`Turn ${Math.abs(Math.round(turn))}° ${turn >= 0 ? 'right →' : '← left'}, tilt ${Math.abs(Math.round(tilt))}° ${tilt >= 0 ? 'up ↑' : 'down ↓'}`, 3500);
+  if (!sensorsOk && sensorsWanted && needsMotionPermission() && !fromTap) {
+    // iOS needs a tap before it hands out motion data.
+    onNextTap('motion', () => {
+      requestSensorPermission().then(() => startSensors()).catch(() => toast('Motion access was denied'));
+    });
+    toast('Tap the screen to turn on motion tracking', 4000);
+  } else if (problems.length || (!sensorsOk && permError)) {
+    toast([...problems, permError].filter(Boolean).join(' '), 5000);
+  } else if (!sensorsOk && withCamera) {
+    toast('No motion sensors found — drag to look around', 4000);
   }
+  updateStatus();
 }
 
 function alignToSun() {
@@ -1047,19 +1099,15 @@ function setUiHidden(hidden) {
 const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
 const fsSupported = () => !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
 
-async function toggleFullscreen() {
+const isStandalone = () => window.matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone === true;
+
+function enterFullscreen() {
+  if (fsElement() || isStandalone() || !fsSupported()) return;
   const root = document.documentElement;
   try {
-    if (fsElement()) {
-      await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-    } else if (fsSupported()) {
-      await (root.requestFullscreen || root.webkitRequestFullscreen).call(root, { navigationUI: 'hide' });
-    } else {
-      toast('For full screen on iPhone: tap Share → "Add to Home Screen", then open it from there', 5000);
-    }
-  } catch {
-    toast('Full screen is not available here');
-  }
+    const p = (root.requestFullscreen || root.webkitRequestFullscreen).call(root, { navigationUI: 'hide' });
+    p?.catch?.(() => {});
+  } catch { /* not allowed here */ }
 }
 
 function setupUiMenus() {
@@ -1069,25 +1117,27 @@ function setupUiMenus() {
   for (const btn of document.querySelectorAll('[data-close]')) {
     btn.addEventListener('click', () => togglePanel(btn.dataset.close, false));
   }
-  els.toolFind.addEventListener('click', findSun);
   els.hideBtn.addEventListener('click', () => setUiHidden(true));
   els.showUiBtn.addEventListener('click', () => setUiHidden(false));
-  els.fsBtn.addEventListener('click', toggleFullscreen);
-  const onFs = () => { els.fsBtn.classList.toggle('on', !!fsElement()); resize(); };
+  // Full screen is the default: if the user leaves it (e.g. back gesture),
+  // go back in on their next tap.
+  const onFs = () => {
+    resize();
+    if (!fsElement() && !els.toolbar.hidden) onNextTap('fs', enterFullscreen);
+  };
   document.addEventListener('fullscreenchange', onFs);
   document.addEventListener('webkitfullscreenchange', onFs);
-  // Already running as an installed full-screen app? Then the button is pointless.
-  if (window.matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches) els.fsBtn.hidden = true;
 
   // A quick tap on the AR view toggles all controls (drags/pinches don't).
   let tap = null;
   els.canvas.addEventListener('pointerdown', (e) => {
     tap = e.isPrimary ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
   });
-  els.canvas.addEventListener('pointerup', (e) => {
-    if (!tap || !e.isPrimary) return;
+  els.canvas.addEventListener('click', (e) => {
+    if (!tap) return;
+    if (performance.now() - gestureUsedAt < 50) { tap = null; return; } // tap was used to enable something
     const moved = Math.hypot(e.clientX - tap.x, e.clientY - tap.y);
-    if (moved < 8 && performance.now() - tap.t < 350) {
+    if (moved < 14 && performance.now() - tap.t < 600) {
       if (state.ui.layers && !state.uiHidden) togglePanel('layers', false);
       else setUiHidden(!state.uiHidden);
     }
@@ -1097,7 +1147,6 @@ function setupUiMenus() {
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || els.toolbar.hidden) return;
     if (e.key === 'h' || e.key === 'H') setUiHidden(!state.uiHidden);
-    else if (e.key === 'f' || e.key === 'F') toggleFullscreen();
     else if (e.key === 'Escape' && state.uiHidden) setUiHidden(false);
   });
 }
@@ -1132,12 +1181,16 @@ function init() {
   els.timeSlider.addEventListener('input', onSliderInput);
   els.nowBtn.addEventListener('click', () => setLive(true));
   els.playBtn.addEventListener('click', () => setPlaying(!state.playing));
-  els.findBtn.addEventListener('click', findSun);
 
   // Settings
-  els.settingsBtn.addEventListener('click', () => els.settings.showModal());
+  els.settingsBtn.addEventListener('click', () => {
+    els.settings.showModal();
+    // Never let the dialog auto-focus a text field (that pops up the keyboard).
+    if (document.activeElement?.tagName === 'INPUT') document.activeElement.blur();
+  });
   els.applyLoc.addEventListener('click', () => {
-    const lat = parseFloat(els.latInput.value), lon = parseFloat(els.lonInput.value);
+    const num = (el) => parseFloat(el.value.replace(',', '.').trim());
+    const lat = num(els.latInput), lon = num(els.lonInput);
     if (isFinite(lat) && isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
       setLocation(lat, lon, 'manual location');
       toast('Location set');
@@ -1165,10 +1218,13 @@ function init() {
       const look = forwardOf(state.view);
       state.dragHeading = look.az;
       state.dragPitch = clamp(look.alt, -85, 85);
+      sensorsWanted = false;
       setMode('drag');
     } else if (state.sensorQ) {
+      sensorsWanted = true;
       setMode('sensor');
     } else {
+      sensorsWanted = true;
       try { await requestSensorPermission(); } catch { /* ignore */ }
       setMode((await startSensors()) ? 'sensor' : 'drag');
     }
@@ -1176,8 +1232,21 @@ function init() {
 
   setupDrag();
 
-  els.startBtn.addEventListener('click', () => launch(true));
-  els.noCamBtn.addEventListener('click', () => launch(false));
+  els.startBtn.addEventListener('click', () => launch(true, true));
+  els.noCamBtn.addEventListener('click', () => launch(false, true));
+
+  // Returning users skip the start screen and go straight into the AR view.
+  const started = store.get('started', null);
+  if (started && window.isSecureContext) launch(started.camera, false);
+  else if (/iPhone|iPod/.test(navigator.userAgent) && !isStandalone()) els.startHint.hidden = false;
+
+  // iOS stops the camera when the app is backgrounded: restart it on return.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || !state.cameraOn) return;
+    const track = els.video.srcObject?.getVideoTracks?.()[0];
+    if (!track || track.readyState === 'ended') startCamera().catch(() => {});
+    else els.video.play().catch(() => {});
+  });
 
   if (!window.isSecureContext) {
     els.startError.hidden = false;

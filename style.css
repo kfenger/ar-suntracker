@@ -19,7 +19,7 @@ html, body {
   margin: 0;
   height: 100%;
   overflow: hidden;
-  background: #0b1020;
+  background: #000;
   color: var(--text);
   font: 15px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   overscroll-behavior: none;
@@ -29,12 +29,19 @@ html, body {
 }
 
 /* Camera + overlay always fill the entire screen (edge to edge, under notches). */
+/* Size to the LARGE viewport so the picture also runs behind mobile browser
+   toolbars and the home indicator: no empty strip at the bottom. */
 #camera, #overlay {
   position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100lvh;
 }
+/* The canvas paints the camera frame on top; the <video> underneath just
+   feeds it (kept rendered so iOS keeps decoding frames). */
+#camera { pointer-events: none; }
 html, body { width: 100%; height: 100%; }
 #camera { object-fit: cover; background: #000; }
 #overlay { touch-action: none; }
@@ -203,8 +210,11 @@ dialog input[type="number"] {
   background: rgba(255, 255, 255, 0.06);
   color: var(--text);
   font: inherit;
+  font-size: 16px; /* prevents iOS zooming into the field */
   user-select: text;
 }
+details { margin-top: 8px; }
+details summary { cursor: pointer; color: var(--sky); font-size: 14px; padding: 4px 0; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
 .row.end { justify-content: flex-end; }
