@@ -9,6 +9,7 @@ import { getSunPosition, getSunTimes } from './sun.js';
 //   A quaternion `view` maps screen-frame vectors to world vectors.
 // ============================================================================
 
+const APP_VERSION = '1.6';
 const DEG = Math.PI / 180;
 const $ = (s) => document.querySelector(s);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -473,7 +474,10 @@ function setFov(v) {
 // ============================================================================
 let W = 0, H = 0, DPR = 1;
 function isStandalone() {
-  return window.matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone === true;
+  // Installed app. (A browser tab that went full screen also matches
+  // display-mode: fullscreen, so that alone doesn't count.)
+  return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true ||
+    (window.matchMedia('(display-mode: fullscreen)').matches && !(document.fullscreenElement || document.webkitFullscreenElement));
 }
 
 // Probe element measuring the *large* viewport (area behind browser bars).
@@ -1178,6 +1182,38 @@ function setupUiMenus() {
   });
 }
 
+function updateDiagnostics() {
+  const probe = (css) => {
+    const d = document.createElement('div');
+    d.style.cssText = `position:fixed;top:0;left:0;width:0;visibility:hidden;${css}`;
+    document.body.appendChild(d);
+    const v = getComputedStyle(d).height + (css.startsWith('padding') ? ` / ${getComputedStyle(d).paddingTop}` : '');
+    d.remove();
+    return v;
+  };
+  const inset = (side) => {
+    const d = document.createElement('div');
+    d.style.cssText = `position:fixed;visibility:hidden;padding-top:env(safe-area-inset-${side})`;
+    document.body.appendChild(d);
+    const v = getComputedStyle(d).paddingTop;
+    d.remove();
+    return v;
+  };
+  const app = document.getElementById('app').getBoundingClientRect();
+  const v = els.video;
+  document.getElementById('diag').textContent = [
+    `version ${APP_VERSION}`,
+    `standalone ${isStandalone()} (navigator.standalone=${navigator.standalone})`,
+    `window ${innerWidth}×${innerHeight}  screen ${screen.width}×${screen.height}`,
+    `visualViewport ${Math.round(visualViewport?.width)}×${Math.round(visualViewport?.height)}`,
+    `100vh ${probe('height:100vh')}  100lvh ${probe('height:100lvh')}  100svh ${probe('height:100svh')}`,
+    `safe-area top ${inset('top')} bottom ${inset('bottom')}`,
+    `app layer ${Math.round(app.width)}×${Math.round(app.height)}  canvas ${W}×${H}`,
+    `camera ${state.cameraOn ? `${v.videoWidth}×${v.videoHeight}` : 'off'}  sensors ${state.mode}`,
+    `status-bar meta ${document.querySelector('meta[name=apple-mobile-web-app-status-bar-style]')?.content}`,
+  ].join('\n');
+}
+
 function init() {
   resize();
   // Some phones report their final size a moment after launch.
@@ -1217,6 +1253,7 @@ function init() {
   // Settings
   els.settingsBtn.addEventListener('click', () => {
     els.settings.showModal();
+    updateDiagnostics();
     // Never let the dialog auto-focus a text field (that pops up the keyboard).
     if (document.activeElement?.tagName === 'INPUT') document.activeElement.blur();
   });

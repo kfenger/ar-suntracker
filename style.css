@@ -395,3 +395,5 @@ body.ui-hidden #toolbar { display: none !important; }
   .menu { left: auto; right: calc(10px + var(--safe-r)); transform: none; }
 }
 
+
+.diag { font: 11px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; color: #cbd5e1; margin: 4px 0 0; user-select: text; }
