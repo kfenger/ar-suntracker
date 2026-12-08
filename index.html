@@ -85,20 +85,6 @@
     <label class="check"><input type="checkbox" data-layer="crosshair" /> Crosshair</label>
   </section>
 
-  <!-- Manual compass calibration: a slim bar so the sky stays visible -->
-  <section id="calibBar" class="glass" hidden>
-    <div class="calib-head">
-      <span><span class="label">Compass offset</span><strong id="offsetLabel">0.0°</strong></span>
-      <button type="button" id="calibDone" class="pill active">Done</button>
-    </div>
-    <div class="calib-row">
-      <button type="button" class="nudge" data-nudge="-0.5" aria-label="Rotate left">−</button>
-      <input id="offsetSlider" type="range" min="-45" max="45" step="0.5" value="0" />
-      <button type="button" class="nudge" data-nudge="0.5" aria-label="Rotate right">+</button>
-    </div>
-    <p class="hint">Slide until the sun and horizon line up with the real world.</p>
-  </section>
-
   <!-- Toolbar -->
   <nav id="toolbar" class="glass" hidden>
     <button class="tool" data-toggle="hud" aria-label="Sun info"><span class="ico">ⓘ</span><span class="txt">Info</span></button>
@@ -133,13 +119,15 @@
       <details name="settings" class="sec">
         <summary><span class="sec-title">🧭 Compass</span><span class="sec-val" id="offsetSummary">0°</span></summary>
         <div class="sec-body">
-          <p class="hint">Compasses can be 5–20° off. Point the crosshair at the real sun
-            (don't stare at it) and tap <em>Align to sun</em>, or adjust by hand while
-            looking at the view.</p>
-          <div class="row">
-            <button type="button" id="alignBtn" class="pill">⌖ Align to sun</button>
-            <button type="button" id="adjustBtn" class="pill">↔ Adjust by hand</button>
+          <p class="hint">If the sun is drawn beside the real one, slide to turn the overlay until they match.</p>
+          <div class="calib-head">
+            <span><span class="label">Heading offset</span><strong id="offsetLabel">0.0°</strong></span>
             <button type="button" id="resetCal" class="pill">Reset</button>
+          </div>
+          <div class="calib-row">
+            <button type="button" class="nudge" data-nudge="-0.5" aria-label="Turn left">−</button>
+            <input id="offsetSlider" type="range" min="-45" max="45" step="0.5" value="0" />
+            <button type="button" class="nudge" data-nudge="0.5" aria-label="Turn right">+</button>
           </div>
         </div>
       </details>
@@ -165,22 +153,21 @@
       </details>
   </section>
 
-  <!-- Start screen -->
+  <!-- Start screen: asks for camera, location and motion one after another -->
   <div id="start">
     <div class="start-card glass">
       <div class="logo">☀</div>
       <h1>AR Sun Tracker</h1>
-      <p>See the sun's position and its path across the sky through your camera.
-        Slide the date and time to see where the sun will be — perfect for planning
-        photos, gardens, solar panels or a sunny spot for lunch.</p>
-      <button id="startBtn" class="big">Start AR</button>
+      <p class="intro">See where the sun is, and where it will be, through your camera.</p>
+      <ol class="steps">
+        <li id="stepCam"><span class="st-ico">📷</span><span class="st-text"><strong>Camera</strong><small>Waiting…</small></span><span class="st-state"></span></li>
+        <li id="stepGps"><span class="st-ico">📍</span><span class="st-text"><strong>Location</strong><small>Waiting…</small></span><span class="st-state"></span></li>
+        <li id="stepMotion"><span class="st-ico">🧭</span><span class="st-text"><strong>Motion &amp; compass</strong><small>Waiting…</small></span><span class="st-state"></span></li>
+      </ol>
+      <button id="startBtn" class="big" disabled>Getting ready…</button>
       <button id="noCamBtn" class="link">Explore without camera</button>
-      <p class="fine">Tapping Start asks once for <strong>camera</strong>, <strong>motion &amp; compass</strong>
-        and <strong>location</strong>. Your choices, location and settings are saved on this device
-        and nothing is sent anywhere.<br/>
-        ⚠︎ Never look directly at the sun.</p>
-      <p id="startHint" class="fine" hidden>📱 iPhone tip: tap Share → <strong>Add to Home Screen</strong> and open it from there
-        for true full screen and fewer permission questions.</p>
+      <p class="fine">Everything stays on this device. ⚠︎ Never look directly at the sun.</p>
+      <p id="startHint" class="fine" hidden>📱 iPhone tip: tap Share → <strong>Add to Home Screen</strong> for full screen.</p>
       <p id="startError" class="error" hidden></p>
     </div>
   </div>

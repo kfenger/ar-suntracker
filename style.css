@@ -416,17 +416,6 @@ details summary { cursor: pointer; color: var(--sky); font-size: 14px; padding: 
 .sec-body label { margin: 8px 0; }
 .sec-body .grid2 label { margin: 0 0 8px; }
 
-/* ---------- Calibration bar ---------- */
-#calibBar {
-  position: fixed;
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: calc(var(--toolbar-h) + 18px + var(--safe-b));
-  width: min(420px, calc(100vw - 20px));
-  padding: 8px 12px 4px;
-  background: rgba(10, 16, 32, 0.6);
-  z-index: 6;
-}
 .calib-head { display: flex; justify-content: space-between; align-items: center; }
 .calib-head strong { font-size: 18px; font-variant-numeric: tabular-nums; color: var(--sun); }
 .calib-row { display: flex; align-items: center; gap: 8px; }
@@ -442,5 +431,25 @@ details summary { cursor: pointer; color: var(--sky); font-size: 14px; padding: 
   line-height: 1;
   cursor: pointer;
 }
-#calibBar .hint { margin: 0 0 4px; text-align: center; }
-#calibBar input[type="range"]::-webkit-slider-runnable-track { background: rgba(255,255,255,.3); }
+
+/* ---------- Start screen steps ---------- */
+.intro { margin: 4px 0 14px; }
+.steps { list-style: none; padding: 0; margin: 0 0 4px; text-align: left; }
+.steps li {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 12px; margin: 6px 0;
+  border-radius: 12px;
+  background: rgba(255,255,255,.05);
+  border: 1px solid transparent;
+  transition: border-color .2s, background .2s;
+}
+.st-ico { font-size: 22px; }
+.st-text { flex: 1; display: flex; flex-direction: column; }
+.st-text small { color: var(--muted); font-size: 12.5px; }
+.st-state { width: 22px; text-align: center; font-weight: 700; }
+.steps li.active { border-color: var(--sun); background: rgba(255,200,61,.1); }
+.steps li.active .st-state::after { content: ''; display: inline-block; width: 14px; height: 14px; border: 2px solid var(--sun); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+.steps li.ok .st-state::after { content: '✓'; color: #4ade80; }
+.steps li.fail .st-state::after { content: '!'; color: #fca5a5; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.big:disabled { opacity: .55; box-shadow: none; cursor: default; }

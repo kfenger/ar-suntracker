@@ -14,13 +14,13 @@ No install, no build step, no server code. It's plain HTML, CSS and JavaScript, 
 - **Off-screen arrow** that points toward the sun and says how far to turn or tilt.
 - **Sunrise, solar noon, sunset and day length**, including midnight sun and polar night.
 - **▶ Play day**: watches the sun move across the sky at one hour per second.
-- **Compass calibration**: phones point to *magnetic* north, which can be 5–20° off. Point the crosshair at the real sun and tap *Align to sun*, or set the offset by hand.
+- **Compass offset**: a slider (with −/+ and Reset) to turn the overlay if the drawn sun sits beside the real one.
 - **Adjustable camera field of view**, so the overlay lines up with your camera's lens.
 - **Works without a camera or motion sensors**: on a desktop you drag to look around (arrow keys and mouse wheel to zoom also work), over a sky whose colour follows the sun.
 - **Full screen by default** on Android. On iPhone, use *Share → Add to Home Screen* to get the same.
 - **Menu-based UI**: a small toolbar opens and closes *Info*, *Time* (the sliders), *Layers* and *Settings*. Settings is a compact list of sections that open one at a time.
 - **Live GPS**: the location follows you while the app is open; entering coordinates by hand turns that off.
-- **Few permission prompts**: the first Start asks for everything at once; afterwards the app opens straight into the AR view.
+- **Guided start**: when the site opens it asks for camera, then location, then motion & compass, one after another, and only draws the sun once your position and the compass are known.
 - **Installable PWA** that also works offline.
 
 ### Stop the browser from asking every time
@@ -47,7 +47,7 @@ Then open the URL on your phone, tap **Start AR**, and allow camera, motion and 
 ## Tips for accuracy
 
 1. Move the phone in a figure-8 a few times to calibrate the compass. Stay away from metal and magnets.
-2. On a sunny day, use **Settings → Align to sun** to correct the magnetic declination and compass error. ⚠︎ Never look straight at the sun.
+2. If the drawn sun sits beside the real one, use **Settings → Compass** to slide it into place. ⚠︎ Never look straight at the sun.
 3. If the overlay drifts as you pan, adjust the **field of view** in Settings until the horizon and sun stay fixed against the real world.
 
 ## How it works

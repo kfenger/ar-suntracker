@@ -9,7 +9,7 @@ import { getSunPosition, getSunTimes } from './sun.js';
 //   A quaternion `view` maps screen-frame vectors to world vectors.
 // ============================================================================
 
-const APP_VERSION = '1.9';
+const APP_VERSION = '2.0';
 const DEG = Math.PI / 180;
 const $ = (s) => document.querySelector(s);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -100,7 +100,9 @@ const state = {
   dragPitch: 20,
   compassFix: 0, // iOS: relative-alpha -> true compass (deg about world Z)
   compassFixReady: false,
-  headingOffset: store.get('offset', 0), // user calibration (deg)
+  // User calibration (deg). Values from the removed "Align to sun" button may
+  // be wrong, so start fresh once.
+  headingOffset: store.get('offsetV2', false) ? store.get('offset', 0) : 0,
   fov: store.get('fov', 65), // camera field of view across the long edge
   layers: Object.assign(
     { path: true, hours: true, solstice: true, horizon: true, grid: true, crosshair: true },
@@ -144,13 +146,10 @@ const els = {
   applyLoc: $('#applyLoc'),
   gpsLoc: $('#gpsLoc'),
   locHint: $('#locHint'),
-  alignBtn: $('#alignBtn'),
   resetCal: $('#resetCal'),
   offsetSlider: $('#offsetSlider'),
   offsetLabel: $('#offsetLabel'),
-  adjustBtn: $('#adjustBtn'),
-  calibBar: $('#calibBar'),
-  calibDone: $('#calibDone'),
+
   fovSlider: $('#fovSlider'),
   fovLabel: $('#fovLabel'),
   layers: $('#layers'),
@@ -380,41 +379,16 @@ function handleOrientation(e, absoluteEvent) {
     // top edge; when upright it describes where the back camera points.
     // Work out the rotation about the vertical axis that maps our relative
     // orientation onto the compass, and low-pass it to kill jitter.
-    //
-    // The compass lags behind the gyroscope while the phone turns. Feeding
-    // those lagging readings into the correction made the whole overlay
-    // slowly slide sideways after each turn, so only learn from the compass
-    // while the phone is held fairly still, and only when it is accurate.
-    const now = performance.now();
-    // Compare with the reading ~0.3 s ago (single-event rates are dominated
-    // by sensor jitter and the compass's stepwise updates).
-    const hist = (state.compassHist ||= []);
-    hist.push({ t: now, q, h: iosHeading });
-    while (hist.length > 2 && now - hist[1].t > 300) hist.shift();
-    const old = hist[0];
-    const dt = Math.max(0.05, (now - old.t) / 1000);
-    const turnRate = qAngleDeg(old.q, q) / dt;
-    const headRate = Math.abs(wrap180(iosHeading - old.h)) / dt;
-    // "Settled" = phone still AND compass no longer catching up, for 0.4 s.
-    if (now - old.t < 150 || turnRate > 12 || headRate > 15) state.unsettledAt = now;
-    const settled = now - (state.unsettledAt || 0) > 400;
-    const acc = typeof e.webkitCompassAccuracy === 'number' ? e.webkitCompassAccuracy : null;
-    state.compassAcc = acc;
-    const trustworthy = acc == null || (acc >= 0 && acc <= 25);
-
-    const flat = Math.abs(e.beta) < 35 && Math.abs(e.gamma) < 35;
-    const upright = Math.abs(e.beta) > 55 || Math.abs(e.gamma) > 55;
-    if (flat || upright) {
-      const ref = flat ? azAltFromDir(qRotate(q, [0, 1, 0])) : forwardOf(q);
-      const fix = wrap180(ref.az - iosHeading);
-      if (!state.compassFixReady) {
-        state.compassFix = fix;
-        state.compassFixReady = true;
-      } else if (trustworthy && settled) {
-        // Big disagreement (e.g. after calibration): converge faster.
-        const err = wrap180(fix - state.compassFix);
-        state.compassFix += err * (Math.abs(err) > 10 ? 0.05 : 0.015);
-      }
+    // (This is the original v1 logic, which tracked the real sun correctly.)
+    const flat = Math.abs(e.beta) < 45 && Math.abs(e.gamma) < 45;
+    const ref = flat ? azAltFromDir(qRotate(q, [0, 1, 0])) : forwardOf(q);
+    const fix = wrap180(ref.az - iosHeading);
+    state.compassAcc = e.webkitCompassAccuracy;
+    if (!state.compassFixReady) {
+      state.compassFix = fix;
+      state.compassFixReady = true;
+    } else {
+      state.compassFix += wrap180(fix - state.compassFix) * 0.04;
     }
     q = qMul(qAxis(0, 0, 1, state.compassFix * DEG), q);
     state.sensorSource = 'iOS compass';
@@ -1022,10 +996,19 @@ function frame(t) {
   viewInv = qConj(state.view);
   F = focalLength();
 
-  if (!hasLocation()) {
+  const waitMsg = !hasLocation() || !state.locReady ? 'Finding your position…'
+    : state.mode === 'sensor' && (!state.sensorQ || (state.sensorSource === 'iOS compass' && !state.compassFixReady)) ? 'Reading the compass…'
+    : '';
+  if (waitMsg) {
     drawBackground(-20);
-    drawHorizon();
-    drawCrosshair();
+    ctx.font = '600 16px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff';
+    ctx.shadowColor = 'rgba(0,0,0,0.9)';
+    ctx.shadowBlur = 8;
+    ctx.fillText(waitMsg, W / 2, H / 2);
+    ctx.shadowBlur = 0;
     requestAnimationFrame(frame);
     return;
   }
@@ -1081,103 +1064,119 @@ document.addEventListener('click', () => {
   for (const fn of tasks) fn();
 }, true);
 
-async function launch(withCamera, fromTap) {
-  els.startError.hidden = true;
-  const problems = [];
-  store.set('started', { camera: withCamera });
+const stepEl = (id) => document.getElementById(id);
+function setStep(id, status, msg) {
+  const li = stepEl(id);
+  li.className = status;
+  li.querySelector('small').textContent = msg;
+}
 
-  // Motion permission (iOS) and fullscreen must be requested synchronously
-  // inside the tap, so kick them off before awaiting anything else.
-  let permError = '';
+function firstFix() {
+  return new Promise((resolve) => {
+    if (!('geolocation' in navigator)) { resolve({ ok: false, msg: 'Not available on this device' }); return; }
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ ok: true, lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy }),
+      (err) => resolve({ ok: false, msg: err.code === 1 ? 'Blocked' : 'No GPS signal' }),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 }
+    );
+  });
+}
+
+// Runs as soon as the page opens: camera, then location, one after another.
+// Motion/compass comes last because iPhones only allow it after a tap.
+async function runPermissionSteps() {
+  if (!window.isSecureContext) return;
+
+  setStep('stepCam', 'active', 'Asking for camera access…');
+  try {
+    await startCamera();
+    setStep('stepCam', 'ok', 'Camera ready');
+  } catch (e) {
+    setStep('stepCam', 'fail', e.name === 'NotAllowedError'
+      ? 'Blocked — allow the camera in your browser settings'
+      : 'Not available — you can still explore without it');
+  }
+
+  if (store.get('manualLoc', false) && hasLocation()) {
+    setStep('stepGps', 'ok', `Using your entered location ${state.lat.toFixed(3)}, ${state.lon.toFixed(3)}`);
+  } else {
+    setStep('stepGps', 'active', 'Finding your position…');
+    const fix = await firstFix();
+    if (fix.ok) {
+      setLocation(fix.lat, fix.lon, 'GPS');
+      state.gpsLive = true;
+      state.gpsAccuracy = fix.acc;
+      store.set('locTime', Date.now());
+      setStep('stepGps', 'ok', `${fix.lat.toFixed(3)}, ${fix.lon.toFixed(3)} (±${Math.round(fix.acc)} m)`);
+    } else if (hasLocation()) {
+      setStep('stepGps', 'fail', `${fix.msg} — using last known position`);
+    } else {
+      setLocation(51.4779, -0.0015, 'default (Greenwich)');
+      setStep('stepGps', 'fail', `${fix.msg} — set your location in Settings`);
+    }
+  }
+  state.locReady = true;
+
+  if (state.forceDrag) {
+    setStep('stepMotion', 'ok', 'Manual look is on (Settings)');
+  } else if (needsMotionPermission()) {
+    setStep('stepMotion', 'active', 'Tap Start to allow motion & compass');
+  } else {
+    listenSensors();
+    setStep('stepMotion', 'ok', 'Ready');
+  }
+  els.startBtn.disabled = false;
+  els.startBtn.textContent = 'Start AR';
+}
+
+async function launch(withCamera) {
+  els.startError.hidden = true;
   sensorsWanted = withCamera && !state.forceDrag;
-  const sensorPerm = fromTap && sensorsWanted
+
+  // iOS motion permission and full screen must be requested inside the tap.
+  let permError = '';
+  const sensorPerm = sensorsWanted
     ? requestSensorPermission().catch((e) => { permError = e.message; })
     : Promise.resolve();
-  if (fromTap) enterFullscreen();
-  else onNextTap('fs', enterFullscreen);
+  enterFullscreen();
+
+  if (!withCamera && state.cameraOn) {
+    els.video.srcObject?.getTracks().forEach((t) => t.stop());
+    state.cameraOn = false;
+  }
+
+  let sensorsOk = false;
+  if (sensorsWanted) {
+    setStep('stepMotion', 'active', 'Waiting for motion data…');
+    await sensorPerm;
+    sensorsOk = await startSensors(2000);
+    setStep('stepMotion', sensorsOk ? 'ok' : 'fail', sensorsOk ? 'Ready' : 'No motion data — drag to look');
+  }
+  setMode(sensorsOk ? 'sensor' : 'drag');
+  if (!sensorsOk && hasLocation()) {
+    const sp = getSunPosition(state.date, state.lat, state.lon);
+    state.dragHeading = sp.azimuth;
+    state.dragPitch = clamp(sp.altitude, -10, 60);
+  }
 
   els.start.classList.add('hidden');
   els.toolbar.hidden = false;
   applyUi();
 
-  if (hasLocation()) setLocation(state.lat, state.lon, 'saved location');
-  // Location follows the phone (asked for on the first start along with
-  // camera and motion), unless the user typed coordinates in Settings.
-  if (store.get('manualLoc', false)) updateLocSummary();
-  else followGPS(false);
+  // Keep the position up to date while the app is open (already approved).
+  if (!store.get('manualLoc', false)) followGPS(false);
 
-  if (withCamera) {
-    try {
-      await startCamera();
-    } catch (e) {
-      problems.push(e.name === 'NotAllowedError'
-        ? 'Camera blocked — allow it in your browser\'s site settings.'
-        : `Camera: ${e.message}`);
-    }
-  }
-  await sensorPerm;
-
-  let sensorsOk = false;
-  // Some browsers report "denied"/"prompt" yet still deliver events, so we
-  // always listen and decide based on whether real data arrives.
-  if (sensorsWanted) sensorsOk = await startSensors();
-  if (!state.sensorQ) setMode('drag');
-  sensorsOk = !!state.sensorQ;
-
-  if (!sensorsOk && hasLocation()) {
-    const s = getSunPosition(state.date, state.lat, state.lon);
-    state.dragHeading = s.azimuth;
-    state.dragPitch = clamp(s.altitude, -10, 60);
-  }
-
-  if (!sensorsOk && sensorsWanted && needsMotionPermission() && !fromTap) {
-    // iOS needs a tap before it hands out motion data.
-    // (After the first approval iOS answers instantly, without a prompt.)
-    onNextTap('motion', () => {
-      requestSensorPermission().then(() => startSensors()).catch(() => toast('Motion access was denied'));
-    });
-    toast('Tap anywhere to start tracking', 3500);
-  } else if (problems.length || (!sensorsOk && permError)) {
-    toast([...problems, permError].filter(Boolean).join(' '), 5000);
-  } else if (!sensorsOk && withCamera) {
-    toast('No motion sensors found — drag to look around', 4000);
-  }
+  if (!sensorsOk && sensorsWanted) toast(permError || 'No motion sensors found — drag to look around', 4000);
   updateStatus();
 }
 
 function setOffset(v) {
   state.headingOffset = clamp(Math.round(v * 2) / 2, -45, 45);
   store.set('offset', state.headingOffset);
+  store.set('offsetV2', true);
   els.offsetSlider.value = state.headingOffset;
   els.offsetLabel.textContent = `${state.headingOffset > 0 ? '+' : ''}${state.headingOffset.toFixed(1)}°`;
   updateSettingSummaries();
-}
-
-// Manual calibration: close the sheet and the panels so the sky is visible,
-// and show a slim slider bar at the bottom instead.
-let uiBeforeCalib = null;
-function openCalibration() {
-  togglePanel('settings', false);
-  uiBeforeCalib = { ...state.ui };
-  state.ui.controls = false;
-  state.ui.layers = false;
-  applyUi();
-  els.calibBar.hidden = false;
-}
-function closeCalibration() {
-  els.calibBar.hidden = true;
-  if (uiBeforeCalib) { Object.assign(state.ui, uiBeforeCalib, { settings: false }); uiBeforeCalib = null; applyUi(); }
-}
-
-function alignToSun() {
-  if (state.mode !== 'sensor') { toast('Calibration needs motion sensors'); return; }
-  if (!hasLocation()) return;
-  const real = getSunPosition(new Date(), state.lat, state.lon); // the *actual* sun right now
-  if (real.altitude < -1) { toast('The sun is below the horizon right now — use the manual offset'); return; }
-  const look = forwardOf(state.view);
-  state.headingOffset = clamp(wrap180(state.headingOffset + (look.az - real.azimuth)), -45, 45);
-  setOffset(state.headingOffset);
-  toast(`Compass aligned (${state.headingOffset >= 0 ? '+' : ''}${state.headingOffset.toFixed(1)}°)`);
 }
 
 // ============================================================================
@@ -1196,7 +1195,6 @@ function applyUi() {
 }
 
 function togglePanel(name, force) {
-  if (!els.calibBar.hidden) { els.calibBar.hidden = true; uiBeforeCalib = null; }
   const on = force ?? !state.ui[name];
   state.ui[name] = on;
   if (on && BOTTOM_PANELS.includes(name)) {
@@ -1348,10 +1346,7 @@ function init() {
     } else toast('Please enter a valid latitude (−90…90) and longitude (−180…180)');
   });
   els.gpsLoc.addEventListener('click', () => followGPS(true));
-  els.alignBtn.addEventListener('click', () => { togglePanel('settings', false); alignToSun(); });
   els.resetCal.addEventListener('click', () => setOffset(0));
-  els.adjustBtn.addEventListener('click', openCalibration);
-  els.calibDone.addEventListener('click', closeCalibration);
   els.offsetSlider.addEventListener('input', () => setOffset(+els.offsetSlider.value));
   for (const b of document.querySelectorAll('[data-nudge]')) {
     b.addEventListener('click', () => setOffset(state.headingOffset + +b.dataset.nudge));
@@ -1387,13 +1382,11 @@ function init() {
 
   setupDrag();
 
-  els.startBtn.addEventListener('click', () => launch(true, true));
-  els.noCamBtn.addEventListener('click', () => launch(false, true));
+  els.startBtn.addEventListener('click', () => launch(true));
+  els.noCamBtn.addEventListener('click', () => { state.locReady = true; launch(false); });
 
-  // Returning users skip the start screen and go straight into the AR view.
-  const started = store.get('started', null);
-  if (started && window.isSecureContext) launch(started.camera, false);
-  else if (/iPhone|iPod/.test(navigator.userAgent) && !isStandalone()) els.startHint.hidden = false;
+  if (/iPhone|iPod/.test(navigator.userAgent) && !isStandalone()) els.startHint.hidden = false;
+  runPermissionSteps();
 
   // iOS stops the camera when the app is backgrounded: restart it on return.
   document.addEventListener('visibilitychange', () => {
