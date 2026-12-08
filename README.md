@@ -18,8 +18,9 @@ No install, no build step, no server code. It's plain HTML, CSS and JavaScript, 
 - **Adjustable camera field of view**, so the overlay lines up with your camera's lens.
 - **Works without a camera or motion sensors**: on a desktop you drag to look around (arrow keys and mouse wheel to zoom also work), over a sky whose colour follows the sun.
 - **Full screen by default** on Android. On iPhone, use *Share → Add to Home Screen* to get the same.
-- **Menu-based UI**: a small toolbar opens and closes *Info*, *Time* (the sliders), *Layers* and *Settings*. *Hide* clears everything; tap the screen to bring it back.
-- **Few permission prompts**: after the first launch the app opens straight into the AR view, and only uses GPS when the browser already allows it (or the saved location is more than a week old).
+- **Menu-based UI**: a small toolbar opens and closes *Info*, *Time* (the sliders), *Layers* and *Settings*. Settings is a compact list of sections that open one at a time.
+- **Live GPS**: the location follows you while the app is open; entering coordinates by hand turns that off.
+- **Few permission prompts**: the first Start asks for everything at once; afterwards the app opens straight into the AR view.
 - **Installable PWA** that also works offline.
 
 ### Stop the browser from asking every time

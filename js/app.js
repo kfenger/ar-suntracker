@@ -9,7 +9,7 @@ import { getSunPosition, getSunTimes } from './sun.js';
 //   A quaternion `view` maps screen-frame vectors to world vectors.
 // ============================================================================
 
-const APP_VERSION = '1.6';
+const APP_VERSION = '1.7';
 const DEG = Math.PI / 180;
 const $ = (s) => document.querySelector(s);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -45,6 +45,12 @@ function qRotate(q, v) {
     vz + w * tz + (x * ty - y * tx),
   ];
 }
+// Angle (degrees) of the rotation between two orientations.
+function qAngleDeg(a, b) {
+  const d = Math.abs(a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z);
+  return (2 * Math.acos(Math.min(1, d))) / DEG;
+}
+
 function qSlerp(a, b, t) {
   let { w, x, y, z } = b;
   let cos = a.w * w + a.x * x + a.y * y + a.z * z;
@@ -101,7 +107,6 @@ const state = {
     store.get('layers', {})
   ),
   ui: Object.assign({ hud: true, controls: true, layers: false }, store.get('ui', {})),
-  uiHidden: false,
   forceDrag: store.get('forceDrag', false),
   cameraOn: false,
   lastSensorTime: 0,
@@ -148,8 +153,6 @@ const els = {
   layers: $('#layers'),
   toolbar: $('#toolbar'),
   toolTime: $('#toolTime'),
-  hideBtn: $('#hideBtn'),
-  showUiBtn: $('#showUiBtn'),
   dragToggle: $('#dragToggle'),
   toast: $('#toast'),
 };
@@ -262,44 +265,71 @@ function setLocation(lat, lon, source) {
   pathCache.key = '';
   updateLabels();
   updateStatus();
+  updateLocSummary();
 }
 
 async function permissionState(name) {
   try { return (await navigator.permissions.query({ name })).state; } catch { return 'unknown'; }
 }
 
-// On normal launches we only touch GPS when it won't nag the user: if the
-// browser already granted it, or if we have no (or a very old) saved location.
-async function autoLocate() {
-  const st = await permissionState('geolocation');
-  const age = Date.now() - store.get('locTime', 0);
-  if (st === 'denied') { if (!hasLocation()) setLocation(51.4779, -0.0015, 'default (Greenwich)'); return; }
-  if (st === 'granted' || !hasLocation() || age > 7 * 86400000) requestGPS(true);
-}
+// Live location: follow the phone's position while the app is open.
+// Only moves of more than ~50 m update the sky (saves battery & redraws).
+let geoWatch = null;
+const distM = (la1, lo1, la2, lo2) => {
+  const R = 6371000, dLa = (la2 - la1) * DEG, dLo = (lo2 - lo1) * DEG;
+  const a = Math.sin(dLa / 2) ** 2 + Math.cos(la1 * DEG) * Math.cos(la2 * DEG) * Math.sin(dLo / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+};
 
-function requestGPS(quiet = false) {
+function followGPS(announce = false) {
+  store.set('manualLoc', false);
   if (!('geolocation' in navigator)) {
-    if (!quiet) toast('Geolocation not available — enter your location in Settings');
+    toast('GPS not available — enter your location in Settings');
+    if (!hasLocation()) setLocation(51.4779, -0.0015, 'default (Greenwich)');
     return;
   }
+  if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch);
   els.locHint.textContent = 'Locating…';
-  navigator.geolocation.getCurrentPosition(
+  let first = true;
+  geoWatch = navigator.geolocation.watchPosition(
     (p) => {
-      setLocation(p.coords.latitude, p.coords.longitude, 'GPS');
-      store.set('locTime', Date.now());
-      if (!quiet) toast('📍 Location updated');
+      const { latitude: la, longitude: lo, accuracy } = p.coords;
+      state.gpsAccuracy = accuracy;
+      state.gpsLive = true;
+      if (first || !hasLocation() || distM(state.lat, state.lon, la, lo) > 50) {
+        setLocation(la, lo, 'live GPS');
+        store.set('locTime', Date.now());
+        if (first && announce) toast('📍 Following your location');
+      }
+      first = false;
+      updateLocSummary();
     },
     (err) => {
-      const msg = hasLocation()
-        ? 'Could not get GPS — using your last saved location'
-        : 'Location unavailable — please enter it in Settings ⚙︎';
+      state.gpsLive = false;
+      const msg = err.code === 1
+        ? 'Location access is off — using your saved location'
+        : 'Waiting for GPS — using your saved location';
       els.locHint.textContent = msg;
-      toast(msg, 4000);
+      if (announce || !hasLocation()) toast(msg, 3500);
       if (!hasLocation()) setLocation(51.4779, -0.0015, 'default (Greenwich)');
-      console.warn('Geolocation error', err);
+      updateLocSummary();
     },
-    { enableHighAccuracy: false, timeout: 15000, maximumAge: 10 * 60 * 1000 }
+    { enableHighAccuracy: false, maximumAge: 30000, timeout: 30000 }
   );
+}
+
+function stopGPS() {
+  if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch);
+  geoWatch = null;
+  state.gpsLive = false;
+}
+
+function updateLocSummary() {
+  const el = document.getElementById('locSummary');
+  if (!el) return;
+  if (!hasLocation()) { el.textContent = 'not set'; return; }
+  const src = state.gpsLive ? `GPS ±${Math.round(state.gpsAccuracy || 0)} m` : store.get('manualLoc', false) ? 'manual' : 'saved';
+  el.textContent = `${state.lat.toFixed(3)}, ${state.lon.toFixed(3)} · ${src}`;
 }
 
 // ============================================================================
@@ -347,14 +377,41 @@ function handleOrientation(e, absoluteEvent) {
     // top edge; when upright it describes where the back camera points.
     // Work out the rotation about the vertical axis that maps our relative
     // orientation onto the compass, and low-pass it to kill jitter.
-    const flat = Math.abs(e.beta) < 45 && Math.abs(e.gamma) < 45;
-    const ref = flat ? azAltFromDir(qRotate(q, [0, 1, 0])) : forwardOf(q);
-    const fix = wrap180(ref.az - iosHeading);
-    if (!state.compassFixReady) {
-      state.compassFix = fix;
-      state.compassFixReady = true;
-    } else {
-      state.compassFix += wrap180(fix - state.compassFix) * 0.04;
+    //
+    // The compass lags behind the gyroscope while the phone turns. Feeding
+    // those lagging readings into the correction made the whole overlay
+    // slowly slide sideways after each turn, so only learn from the compass
+    // while the phone is held fairly still, and only when it is accurate.
+    const now = performance.now();
+    // Compare with the reading ~0.3 s ago (single-event rates are dominated
+    // by sensor jitter and the compass's stepwise updates).
+    const hist = (state.compassHist ||= []);
+    hist.push({ t: now, q, h: iosHeading });
+    while (hist.length > 2 && now - hist[1].t > 300) hist.shift();
+    const old = hist[0];
+    const dt = Math.max(0.05, (now - old.t) / 1000);
+    const turnRate = qAngleDeg(old.q, q) / dt;
+    const headRate = Math.abs(wrap180(iosHeading - old.h)) / dt;
+    // "Settled" = phone still AND compass no longer catching up, for 0.4 s.
+    if (now - old.t < 150 || turnRate > 12 || headRate > 15) state.unsettledAt = now;
+    const settled = now - (state.unsettledAt || 0) > 400;
+    const acc = typeof e.webkitCompassAccuracy === 'number' ? e.webkitCompassAccuracy : null;
+    state.compassAcc = acc;
+    const trustworthy = acc == null || (acc >= 0 && acc <= 25);
+
+    const flat = Math.abs(e.beta) < 35 && Math.abs(e.gamma) < 35;
+    const upright = Math.abs(e.beta) > 55 || Math.abs(e.gamma) > 55;
+    if (flat || upright) {
+      const ref = flat ? azAltFromDir(qRotate(q, [0, 1, 0])) : forwardOf(q);
+      const fix = wrap180(ref.az - iosHeading);
+      if (!state.compassFixReady) {
+        state.compassFix = fix;
+        state.compassFixReady = true;
+      } else if (trustworthy && settled) {
+        // Big disagreement (e.g. after calibration): converge faster.
+        const err = wrap180(fix - state.compassFix);
+        state.compassFix += err * (Math.abs(err) > 10 ? 0.05 : 0.015);
+      }
     }
     q = qMul(qAxis(0, 0, 1, state.compassFix * DEG), q);
     state.sensorSource = 'iOS compass';
@@ -467,6 +524,8 @@ function setFov(v) {
   els.fovSlider.value = Math.round(state.fov);
   els.fovLabel.textContent = `${Math.round(state.fov)}°`;
   store.set('fov', state.fov);
+  const fs = document.getElementById('fovSummary');
+  if (fs) fs.textContent = `${Math.round(state.fov)}° FOV${state.forceDrag ? ' · manual' : ''}`;
 }
 
 // ============================================================================
@@ -898,7 +957,7 @@ function uiInsets() {
   const now = performance.now();
   if (now - insetCache.t < 250) return insetCache;
   let top = 50, bottom = 60;
-  if (!state.uiHidden) {
+  {
     for (const el of [els.hud]) if (!el.hidden) top = Math.max(top, el.getBoundingClientRect().bottom + 30);
     for (const el of [els.controls, els.layers, els.toolbar]) {
       if (el.hidden) continue;
@@ -1039,10 +1098,10 @@ async function launch(withCamera, fromTap) {
   applyUi();
 
   if (hasLocation()) setLocation(state.lat, state.lon, 'saved location');
-  // First start (a real tap): ask for location along with camera and motion.
-  // Later launches reuse the saved location and don't prompt again.
-  if (fromTap && withCamera) requestGPS(true);
-  else autoLocate();
+  // Location follows the phone (asked for on the first start along with
+  // camera and motion), unless the user typed coordinates in Settings.
+  if (store.get('manualLoc', false)) updateLocSummary();
+  else followGPS(false);
 
   if (withCamera) {
     try {
@@ -1106,8 +1165,6 @@ function applyUi() {
   for (const btn of document.querySelectorAll('[data-toggle]')) {
     btn.classList.toggle('on', !!state.ui[btn.dataset.toggle]);
   }
-  document.body.classList.toggle('ui-hidden', state.uiHidden);
-  els.showUiBtn.hidden = !state.uiHidden;
   insetCache.t = 0;
 }
 
@@ -1121,12 +1178,6 @@ function togglePanel(name, force) {
   applyUi();
 }
 
-function setUiHidden(hidden) {
-  state.uiHidden = hidden;
-  if (hidden && els.settings.open) els.settings.close();
-  applyUi();
-  if (hidden) toast('Tap the screen to bring the controls back', 2200);
-}
 
 const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
 const fsSupported = () => !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
@@ -1148,8 +1199,6 @@ function setupUiMenus() {
   for (const btn of document.querySelectorAll('[data-close]')) {
     btn.addEventListener('click', () => togglePanel(btn.dataset.close, false));
   }
-  els.hideBtn.addEventListener('click', () => setUiHidden(true));
-  els.showUiBtn.addEventListener('click', () => setUiHidden(false));
   // Full screen is the default: if the user leaves it (e.g. back gesture),
   // go back in on their next tap.
   const onFs = () => {
@@ -1159,7 +1208,7 @@ function setupUiMenus() {
   document.addEventListener('fullscreenchange', onFs);
   document.addEventListener('webkitfullscreenchange', onFs);
 
-  // A quick tap on the AR view toggles all controls (drags/pinches don't).
+  // A quick tap on the AR view closes the layers menu (drags/pinches don't).
   let tap = null;
   els.canvas.addEventListener('pointerdown', (e) => {
     tap = e.isPrimary ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
@@ -1169,17 +1218,19 @@ function setupUiMenus() {
     if (performance.now() - gestureUsedAt < 50) { tap = null; return; } // tap was used to enable something
     const moved = Math.hypot(e.clientX - tap.x, e.clientY - tap.y);
     if (moved < 14 && performance.now() - tap.t < 600) {
-      if (state.ui.layers && !state.uiHidden) togglePanel('layers', false);
-      else setUiHidden(!state.uiHidden);
+      if (state.ui.layers) togglePanel('layers', false);
     }
     tap = null;
   });
 
-  window.addEventListener('keydown', (e) => {
-    if (e.target.tagName === 'INPUT' || els.toolbar.hidden) return;
-    if (e.key === 'h' || e.key === 'H') setUiHidden(!state.uiHidden);
-    else if (e.key === 'Escape' && state.uiHidden) setUiHidden(false);
-  });
+}
+
+function updateSettingSummaries() {
+  updateLocSummary();
+  const o = state.headingOffset;
+  document.getElementById('offsetSummary').textContent = o ? `offset ${o > 0 ? '+' : ''}${o.toFixed(1)}°` : 'no offset';
+  document.getElementById('fovSummary').textContent = `${Math.round(state.fov)}° FOV${state.forceDrag ? ' · manual' : ''}`;
+  document.getElementById('verSummary').textContent = `v${APP_VERSION}`;
 }
 
 function updateDiagnostics() {
@@ -1211,6 +1262,8 @@ function updateDiagnostics() {
     `app layer ${Math.round(app.width)}×${Math.round(app.height)}  canvas ${W}×${H}`,
     `camera ${state.cameraOn ? `${v.videoWidth}×${v.videoHeight}` : 'off'}  sensors ${state.mode}`,
     `status-bar meta ${document.querySelector('meta[name=apple-mobile-web-app-status-bar-style]')?.content}`,
+    `compass ${state.sensorSource || '–'}  accuracy ${state.compassAcc ?? '–'}  fix ${state.compassFix.toFixed(1)}°`,
+    `gps ${state.gpsLive ? `live ±${Math.round(state.gpsAccuracy)} m` : 'not live'}`,
   ].join('\n');
 }
 
@@ -1252,8 +1305,8 @@ function init() {
 
   // Settings
   els.settingsBtn.addEventListener('click', () => {
+    updateSettingSummaries();
     els.settings.showModal();
-    updateDiagnostics();
     // Never let the dialog auto-focus a text field (that pops up the keyboard).
     if (document.activeElement?.tagName === 'INPUT') document.activeElement.blur();
   });
@@ -1261,11 +1314,14 @@ function init() {
     const num = (el) => parseFloat(el.value.replace(',', '.').trim());
     const lat = num(els.latInput), lon = num(els.lonInput);
     if (isFinite(lat) && isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+      stopGPS();
+      store.set('manualLoc', true);
       setLocation(lat, lon, 'manual location');
-      toast('Location set');
+      updateLocSummary();
+      toast('Location set — GPS following is off');
     } else toast('Please enter a valid latitude (−90…90) and longitude (−180…180)');
   });
-  els.gpsLoc.addEventListener('click', () => requestGPS(false));
+  els.gpsLoc.addEventListener('click', () => followGPS(true));
   els.alignBtn.addEventListener('click', () => { els.settings.close(); alignToSun(); });
   els.resetCal.addEventListener('click', () => {
     state.headingOffset = 0;
@@ -1277,7 +1333,17 @@ function init() {
     state.headingOffset = +els.offsetSlider.value;
     els.offsetLabel.textContent = `${state.headingOffset.toFixed(1)}°`;
     store.set('offset', state.headingOffset);
+    updateSettingSummaries();
   });
+  // Only one section open at a time (for browsers without <details name>).
+  const secs = [...document.querySelectorAll('#settings details.sec')];
+  for (const d of secs) {
+    d.addEventListener('toggle', () => {
+      if (d.open) for (const o of secs) if (o !== d) o.open = false;
+      if (d.open && d.id === 'diagSec') updateDiagnostics();
+    });
+  }
+  els.settings.addEventListener('close', () => { for (const d of secs) d.open = false; });
   els.fovSlider.addEventListener('input', () => setFov(+els.fovSlider.value));
   setupUiMenus();
   els.dragToggle.addEventListener('change', async () => {

@@ -357,25 +357,6 @@ details summary { cursor: pointer; color: var(--sky); font-size: 14px; padding: 
 .panel:not([hidden]) { animation: pop 0.18s ease-out; }
 @keyframes pop { from { opacity: 0; translate: 0 8px; } to { opacity: 1; translate: 0 0; } }
 
-/* Immersive mode: nothing but camera + AR overlay */
-body.ui-hidden #hud,
-body.ui-hidden #controls,
-body.ui-hidden #layers,
-body.ui-hidden #toolbar { display: none !important; }
-#showUiBtn {
-  position: fixed;
-  right: calc(12px + var(--safe-r));
-  bottom: calc(12px + var(--safe-b));
-  width: 44px; height: 44px;
-  border-radius: 50%;
-  border: 1px solid var(--glass-border);
-  background: rgba(10, 16, 32, 0.35);
-  color: rgba(255, 255, 255, 0.8);
-  font-size: 20px;
-  cursor: pointer;
-  z-index: 5;
-}
-
 /* Landscape phones: put controls on the side to keep the sky visible */
 @media (orientation: landscape) and (max-height: 520px) {
   #hud { left: calc(10px + var(--safe-l)); right: auto; width: 360px; margin: 0; padding: 6px 10px; }
@@ -397,3 +378,30 @@ body.ui-hidden #toolbar { display: none !important; }
 
 
 .diag { font: 11px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; color: #cbd5e1; margin: 4px 0 0; user-select: text; }
+
+/* ---------- Settings sheet: compact accordion ---------- */
+dialog#settings { padding: 12px 14px; }
+.sheet-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.sheet-head h2 { margin: 0; outline: none; }
+.sec { border-top: 1px solid var(--glass-border); }
+.sec:last-of-type { border-bottom: 1px solid var(--glass-border); }
+.sec summary {
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 2px;
+  color: var(--text);
+  font-size: 15px;
+  cursor: pointer;
+}
+.sec summary::-webkit-details-marker { display: none; }
+.sec summary::after { content: '›'; color: var(--muted); font-size: 20px; line-height: 1; transition: transform .15s; }
+.sec[open] summary::after { transform: rotate(90deg); }
+.sec-title { font-weight: 650; }
+.sec-val { margin-left: auto; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sec-body { padding: 0 2px 12px; }
+.sec-body .hint { margin: 2px 0 8px; }
+.sec-body label { margin: 8px 0; }
+.sec-body .grid2 label { margin: 0 0 8px; }

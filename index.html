@@ -91,62 +91,66 @@
     <button class="tool" data-toggle="controls" aria-label="Date and time"><span class="ico">🕒</span><span class="txt" id="toolTime">Time</span></button>
     <button class="tool" data-toggle="layers" aria-label="Layers"><span class="ico">◫</span><span class="txt">Layers</span></button>
     <button class="tool" id="settingsBtn" aria-label="Settings"><span class="ico">⚙︎</span><span class="txt">Settings</span></button>
-    <button class="tool" id="hideBtn" aria-label="Hide all controls"><span class="ico">◉</span><span class="txt">Hide</span></button>
   </nav>
-  <button id="showUiBtn" aria-label="Show controls" hidden>☰</button>
 
   <!-- Settings sheet -->
   <dialog id="settings" class="glass">
     <form method="dialog">
-      <h2 tabindex="-1" autofocus>Settings</h2>
+      <div class="sheet-head">
+        <h2 tabindex="-1" autofocus>Settings</h2>
+        <button class="pill active" value="close">Done</button>
+      </div>
 
-      <fieldset>
-        <legend>Location</legend>
-        <p class="hint" id="locHint"></p>
-        <div class="row">
-          <button type="button" id="gpsLoc" class="pill">📍 Update from GPS</button>
-        </div>
-        <details>
-          <summary>Enter coordinates manually</summary>
+      <details name="settings" class="sec">
+        <summary><span class="sec-title">📍 Location</span><span class="sec-val" id="locSummary">–</span></summary>
+        <div class="sec-body">
+          <p class="hint" id="locHint"></p>
+          <div class="row">
+            <button type="button" id="gpsLoc" class="pill">📍 Follow GPS</button>
+          </div>
+          <p class="hint">Or enter coordinates (stops following GPS):</p>
           <div class="grid2">
             <label>Latitude<input id="latInput" type="text" inputmode="decimal" autocomplete="off" tabindex="-1" /></label>
             <label>Longitude<input id="lonInput" type="text" inputmode="decimal" autocomplete="off" tabindex="-1" /></label>
           </div>
           <button type="button" id="applyLoc" class="pill">Use these</button>
-        </details>
-      </fieldset>
-
-      <fieldset>
-        <legend>Compass calibration</legend>
-        <p class="hint">Phone compasses point to <em>magnetic</em> north and can be off by 5–20°.
-          Point the crosshair at the real sun (do <strong>not</strong> stare at it) and tap
-          <em>Align to sun</em>, or nudge the offset by hand.</p>
-        <div class="row">
-          <button type="button" id="alignBtn" class="pill">⌖ Align to sun</button>
-          <button type="button" id="resetCal" class="pill">Reset</button>
         </div>
-        <label>Heading offset <span id="offsetLabel">0°</span>
-          <input id="offsetSlider" type="range" min="-45" max="45" step="0.5" value="0" />
-        </label>
-      </fieldset>
+      </details>
 
-      <fieldset>
-        <legend>View</legend>
-        <label>Camera field of view <span id="fovLabel">65°</span>
-          <input id="fovSlider" type="range" min="40" max="110" step="1" value="65" />
-        </label>
-        <label class="check"><input id="dragToggle" type="checkbox" /> Manual look (drag instead of motion sensors)</label>
-      </fieldset>
+      <details name="settings" class="sec">
+        <summary><span class="sec-title">🧭 Compass</span><span class="sec-val" id="offsetSummary">0°</span></summary>
+        <div class="sec-body">
+          <p class="hint">Compasses can be 5–20° off. Point the crosshair at the real sun
+            (don't stare at it) and tap <em>Align to sun</em>, or nudge the offset.</p>
+          <div class="row">
+            <button type="button" id="alignBtn" class="pill">⌖ Align to sun</button>
+            <button type="button" id="resetCal" class="pill">Reset</button>
+          </div>
+          <label>Heading offset <span id="offsetLabel">0°</span>
+            <input id="offsetSlider" type="range" min="-45" max="45" step="0.5" value="0" />
+          </label>
+        </div>
+      </details>
 
-      <fieldset>
-        <legend>Diagnostics</legend>
-        <p class="hint">If something looks wrong, screenshot this box and send it.</p>
-        <pre id="diag" class="diag"></pre>
-      </fieldset>
+      <details name="settings" class="sec">
+        <summary><span class="sec-title">📷 Camera &amp; view</span><span class="sec-val" id="fovSummary">65°</span></summary>
+        <div class="sec-body">
+          <p class="hint">If the overlay slides when you turn, adjust the field of view until the
+            horizon and sun stay fixed to the real world.</p>
+          <label>Field of view <span id="fovLabel">65°</span>
+            <input id="fovSlider" type="range" min="40" max="110" step="1" value="65" />
+          </label>
+          <label class="check"><input id="dragToggle" type="checkbox" /> Manual look (drag instead of motion sensors)</label>
+        </div>
+      </details>
 
-      <div class="row end">
-        <button class="pill active" value="close">Done</button>
-      </div>
+      <details name="settings" class="sec" id="diagSec">
+        <summary><span class="sec-title">🛠 Diagnostics</span><span class="sec-val" id="verSummary"></span></summary>
+        <div class="sec-body">
+          <p class="hint">If something looks wrong, screenshot this and send it.</p>
+          <pre id="diag" class="diag"></pre>
+        </div>
+      </details>
     </form>
   </dialog>
 
