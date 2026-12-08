@@ -394,3 +394,13 @@ body.ui-hidden #toolbar { display: none !important; }
   #toolbar { left: auto; right: calc(10px + var(--safe-r)); transform: none; }
   .menu { left: auto; right: calc(10px + var(--safe-r)); transform: none; }
 }
+
+/* iOS Home Screen app fix: iOS launches the app one status-bar height short
+   and only grows it to the full screen when the page root asks for 100vh
+   (100%/100dvh match the short size, leaving an empty strip at the bottom).
+   See WebKit bug 254868. Scoped to the installed app; in a browser tab 100vh
+   can be taller than the visible area. */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  html, body { height: 100vh; height: 100lvh; }
+}
+html.standalone, html.standalone body { height: 100vh; height: 100lvh; }

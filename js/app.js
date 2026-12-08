@@ -1186,7 +1186,11 @@ function setupUiMenus() {
 }
 
 function init() {
+  // Older iOS doesn't match display-mode media queries; mark it ourselves.
+  if (isStandalone()) document.documentElement.classList.add('standalone');
   resize();
+  // iOS grows a Home Screen app to full height ~0.4–0.9 s after launch.
+  for (const ms of [300, 700, 1200, 2000, 3500]) setTimeout(resize, ms);
   window.addEventListener('resize', resize);
   window.visualViewport?.addEventListener('resize', resize);
   window.addEventListener('orientationchange', () => { setTimeout(resize, 150); setTimeout(resize, 600); });
