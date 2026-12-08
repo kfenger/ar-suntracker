@@ -9,7 +9,7 @@ import { getSunPosition, getSunTimes } from './sun.js';
 //   A quaternion `view` maps screen-frame vectors to world vectors.
 // ============================================================================
 
-const APP_VERSION = '1.8';
+const APP_VERSION = '1.9';
 const DEG = Math.PI / 180;
 const $ = (s) => document.querySelector(s);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -106,7 +106,7 @@ const state = {
     { path: true, hours: true, solstice: true, horizon: true, grid: true, crosshair: true },
     store.get('layers', {})
   ),
-  ui: Object.assign({ hud: true, controls: true, layers: false }, store.get('ui', {})),
+  ui: Object.assign({ hud: true, controls: true, layers: false }, store.get('ui', {}), { settings: false }),
   forceDrag: store.get('forceDrag', false),
   cameraOn: false,
   lastSensorTime: 0,
@@ -962,7 +962,7 @@ function uiInsets() {
   let top = 50, bottom = 60;
   {
     for (const el of [els.hud]) if (!el.hidden) top = Math.max(top, el.getBoundingClientRect().bottom + 30);
-    for (const el of [els.controls, els.layers, els.toolbar]) {
+    for (const el of [els.controls, els.layers, els.settings, els.toolbar]) {
       if (el.hidden) continue;
       const r = el.getBoundingClientRect();
       if (r.width && r.width < W * 0.6 && r.left > W / 2) continue; // side panel (landscape)
@@ -1157,7 +1157,7 @@ function setOffset(v) {
 // and show a slim slider bar at the bottom instead.
 let uiBeforeCalib = null;
 function openCalibration() {
-  els.settings.close();
+  togglePanel('settings', false);
   uiBeforeCalib = { ...state.ui };
   state.ui.controls = false;
   state.ui.layers = false;
@@ -1166,7 +1166,7 @@ function openCalibration() {
 }
 function closeCalibration() {
   els.calibBar.hidden = true;
-  if (uiBeforeCalib) { Object.assign(state.ui, uiBeforeCalib); uiBeforeCalib = null; applyUi(); }
+  if (uiBeforeCalib) { Object.assign(state.ui, uiBeforeCalib, { settings: false }); uiBeforeCalib = null; applyUi(); }
 }
 
 function alignToSun() {
@@ -1183,7 +1183,9 @@ function alignToSun() {
 // ============================================================================
 // Menus, panels, immersive mode & fullscreen
 // ============================================================================
-const PANELS = { hud: () => els.hud, controls: () => els.controls, layers: () => els.layers };
+const PANELS = { hud: () => els.hud, controls: () => els.controls, layers: () => els.layers, settings: () => els.settings };
+// These open in the same spot above the toolbar: only one at a time.
+const BOTTOM_PANELS = ['controls', 'layers', 'settings'];
 
 function applyUi() {
   for (const [name, el] of Object.entries(PANELS)) el().hidden = !state.ui[name];
@@ -1197,10 +1199,14 @@ function togglePanel(name, force) {
   if (!els.calibBar.hidden) { els.calibBar.hidden = true; uiBeforeCalib = null; }
   const on = force ?? !state.ui[name];
   state.ui[name] = on;
-  // The layers menu and the time panel share the same spot: show one at a time.
-  if (on && name === 'layers') state.ui.controls = false;
-  if (on && name === 'controls') state.ui.layers = false;
-  store.set('ui', { hud: state.ui.hud, controls: state.ui.controls, layers: false });
+  if (on && BOTTOM_PANELS.includes(name)) {
+    for (const other of BOTTOM_PANELS) if (other !== name) state.ui[other] = false;
+  }
+  if (name === 'settings') {
+    if (on) updateSettingSummaries();
+    else for (const d of document.querySelectorAll('#settings details.sec')) d.open = false;
+  }
+  store.set('ui', { hud: state.ui.hud, controls: state.ui.controls, layers: false, settings: false });
   applyUi();
 }
 
@@ -1234,7 +1240,7 @@ function setupUiMenus() {
   document.addEventListener('fullscreenchange', onFs);
   document.addEventListener('webkitfullscreenchange', onFs);
 
-  // A quick tap on the AR view closes the layers menu (drags/pinches don't).
+  // A quick tap on the AR view closes the layers menu / settings (drags/pinches don't).
   let tap = null;
   els.canvas.addEventListener('pointerdown', (e) => {
     tap = e.isPrimary ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
@@ -1245,6 +1251,7 @@ function setupUiMenus() {
     const moved = Math.hypot(e.clientX - tap.x, e.clientY - tap.y);
     if (moved < 14 && performance.now() - tap.t < 600) {
       if (state.ui.layers) togglePanel('layers', false);
+      else if (state.ui.settings) togglePanel('settings', false);
     }
     tap = null;
   });
@@ -1329,13 +1336,6 @@ function init() {
   els.playBtn.addEventListener('click', () => setPlaying(!state.playing));
 
   // Settings
-  els.settingsBtn.addEventListener('click', () => {
-    if (!els.calibBar.hidden) closeCalibration();
-    updateSettingSummaries();
-    els.settings.showModal();
-    // Never let the dialog auto-focus a text field (that pops up the keyboard).
-    if (document.activeElement?.tagName === 'INPUT') document.activeElement.blur();
-  });
   els.applyLoc.addEventListener('click', () => {
     const num = (el) => parseFloat(el.value.replace(',', '.').trim());
     const lat = num(els.latInput), lon = num(els.lonInput);
@@ -1348,7 +1348,7 @@ function init() {
     } else toast('Please enter a valid latitude (−90…90) and longitude (−180…180)');
   });
   els.gpsLoc.addEventListener('click', () => followGPS(true));
-  els.alignBtn.addEventListener('click', () => { els.settings.close(); alignToSun(); });
+  els.alignBtn.addEventListener('click', () => { togglePanel('settings', false); alignToSun(); });
   els.resetCal.addEventListener('click', () => setOffset(0));
   els.adjustBtn.addEventListener('click', openCalibration);
   els.calibDone.addEventListener('click', closeCalibration);
@@ -1364,7 +1364,6 @@ function init() {
       if (d.open && d.id === 'diagSec') updateDiagnostics();
     });
   }
-  els.settings.addEventListener('close', () => { for (const d of secs) d.open = false; });
   els.fovSlider.addEventListener('input', () => setFov(+els.fovSlider.value));
   setupUiMenus();
   els.dragToggle.addEventListener('change', async () => {
