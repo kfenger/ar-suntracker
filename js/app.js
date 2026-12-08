@@ -476,27 +476,20 @@ function isStandalone() {
   return window.matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone === true;
 }
 
-const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) ||
-  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-
 // Probe element measuring the *large* viewport (area behind browser bars).
 const lvhProbe = Object.assign(document.createElement('div'), {
   style: 'position:fixed;top:0;left:0;width:0;height:100vh;height:100lvh;visibility:hidden;pointer-events:none',
 });
 document.body.appendChild(lvhProbe);
 
-// Size #app to the full physical screen. iOS Home Screen apps with a
-// translucent status bar report a viewport that is one status-bar height too
-// short, which left an empty strip at the bottom; screen.* is correct there.
+// Size #app (camera + overlay) to everything the page may draw on. In a
+// browser tab that includes the area behind collapsing toolbars (large
+// viewport); an installed Home Screen app gets exactly its window.
 function sizeApp() {
-  let w = window.innerWidth;
-  let h = Math.max(window.innerHeight, lvhProbe.getBoundingClientRect().height, document.documentElement.clientHeight);
-  if (isIOS() && isStandalone()) {
-    const long = Math.max(screen.width, screen.height), short = Math.min(screen.width, screen.height);
-    const portrait = h >= w;
-    w = portrait ? short : long;
-    h = portrait ? long : short;
-  }
+  const w = window.innerWidth;
+  const h = isStandalone()
+    ? window.innerHeight
+    : Math.max(window.innerHeight, lvhProbe.getBoundingClientRect().height, document.documentElement.clientHeight);
   const app = document.getElementById('app');
   app.style.width = `${w}px`;
   app.style.height = `${h}px`;
@@ -1186,11 +1179,9 @@ function setupUiMenus() {
 }
 
 function init() {
-  // Older iOS doesn't match display-mode media queries; mark it ourselves.
-  if (isStandalone()) document.documentElement.classList.add('standalone');
   resize();
-  // iOS grows a Home Screen app to full height ~0.4–0.9 s after launch.
-  for (const ms of [300, 700, 1200, 2000, 3500]) setTimeout(resize, ms);
+  // Some phones report their final size a moment after launch.
+  for (const ms of [300, 1000, 2500]) setTimeout(resize, ms);
   window.addEventListener('resize', resize);
   window.visualViewport?.addEventListener('resize', resize);
   window.addEventListener('orientationchange', () => { setTimeout(resize, 150); setTimeout(resize, 600); });

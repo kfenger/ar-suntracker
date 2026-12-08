@@ -6,7 +6,9 @@
   <meta name="theme-color" content="#000000" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <!-- "black" (not black-translucent): with a translucent status bar iOS Home
+       Screen apps leave an empty strip at the bottom (WebKit bug 254868). -->
+  <meta name="apple-mobile-web-app-status-bar-style" content="black" />
   <meta name="description" content="Augmented-reality sun tracker: see where the sun is and will be, through your camera." />
   <title>AR Sun Tracker</title>
   <link rel="manifest" href="manifest.webmanifest" />
@@ -16,8 +18,8 @@
 </head>
 <body>
  <!-- #app is sized in JS to the physical screen (works around iOS Home Screen
-      apps leaving a gap at the bottom). Menus stay outside it, inside the
-      viewport the browser guarantees is visible. -->
+      apps). Menus stay outside it, inside the viewport the browser
+      guarantees is visible. -->
  <div id="app">
   <video id="camera" playsinline muted autoplay></video>
   <canvas id="overlay"></canvas>
