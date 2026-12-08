@@ -9,7 +9,7 @@ import { getSunPosition, getSunTimes } from './sun.js';
 //   A quaternion `view` maps screen-frame vectors to world vectors.
 // ============================================================================
 
-const APP_VERSION = '1.7';
+const APP_VERSION = '1.8';
 const DEG = Math.PI / 180;
 const $ = (s) => document.querySelector(s);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -148,6 +148,9 @@ const els = {
   resetCal: $('#resetCal'),
   offsetSlider: $('#offsetSlider'),
   offsetLabel: $('#offsetLabel'),
+  adjustBtn: $('#adjustBtn'),
+  calibBar: $('#calibBar'),
+  calibDone: $('#calibDone'),
   fovSlider: $('#fovSlider'),
   fovLabel: $('#fovLabel'),
   layers: $('#layers'),
@@ -1142,6 +1145,30 @@ async function launch(withCamera, fromTap) {
   updateStatus();
 }
 
+function setOffset(v) {
+  state.headingOffset = clamp(Math.round(v * 2) / 2, -45, 45);
+  store.set('offset', state.headingOffset);
+  els.offsetSlider.value = state.headingOffset;
+  els.offsetLabel.textContent = `${state.headingOffset > 0 ? '+' : ''}${state.headingOffset.toFixed(1)}°`;
+  updateSettingSummaries();
+}
+
+// Manual calibration: close the sheet and the panels so the sky is visible,
+// and show a slim slider bar at the bottom instead.
+let uiBeforeCalib = null;
+function openCalibration() {
+  els.settings.close();
+  uiBeforeCalib = { ...state.ui };
+  state.ui.controls = false;
+  state.ui.layers = false;
+  applyUi();
+  els.calibBar.hidden = false;
+}
+function closeCalibration() {
+  els.calibBar.hidden = true;
+  if (uiBeforeCalib) { Object.assign(state.ui, uiBeforeCalib); uiBeforeCalib = null; applyUi(); }
+}
+
 function alignToSun() {
   if (state.mode !== 'sensor') { toast('Calibration needs motion sensors'); return; }
   if (!hasLocation()) return;
@@ -1149,9 +1176,7 @@ function alignToSun() {
   if (real.altitude < -1) { toast('The sun is below the horizon right now — use the manual offset'); return; }
   const look = forwardOf(state.view);
   state.headingOffset = clamp(wrap180(state.headingOffset + (look.az - real.azimuth)), -45, 45);
-  store.set('offset', state.headingOffset);
-  els.offsetSlider.value = state.headingOffset;
-  els.offsetLabel.textContent = `${state.headingOffset.toFixed(1)}°`;
+  setOffset(state.headingOffset);
   toast(`Compass aligned (${state.headingOffset >= 0 ? '+' : ''}${state.headingOffset.toFixed(1)}°)`);
 }
 
@@ -1169,6 +1194,7 @@ function applyUi() {
 }
 
 function togglePanel(name, force) {
+  if (!els.calibBar.hidden) { els.calibBar.hidden = true; uiBeforeCalib = null; }
   const on = force ?? !state.ui[name];
   state.ui[name] = on;
   // The layers menu and the time panel share the same spot: show one at a time.
@@ -1282,8 +1308,7 @@ function init() {
 
   // Settings UI initial values
   setFov(state.fov);
-  els.offsetSlider.value = state.headingOffset;
-  els.offsetLabel.textContent = `${state.headingOffset.toFixed(1)}°`;
+  setOffset(state.headingOffset);
   for (const cb of document.querySelectorAll('[data-layer]')) {
     cb.checked = !!state.layers[cb.dataset.layer];
     cb.addEventListener('change', () => {
@@ -1305,6 +1330,7 @@ function init() {
 
   // Settings
   els.settingsBtn.addEventListener('click', () => {
+    if (!els.calibBar.hidden) closeCalibration();
     updateSettingSummaries();
     els.settings.showModal();
     // Never let the dialog auto-focus a text field (that pops up the keyboard).
@@ -1323,18 +1349,13 @@ function init() {
   });
   els.gpsLoc.addEventListener('click', () => followGPS(true));
   els.alignBtn.addEventListener('click', () => { els.settings.close(); alignToSun(); });
-  els.resetCal.addEventListener('click', () => {
-    state.headingOffset = 0;
-    store.set('offset', 0);
-    els.offsetSlider.value = 0;
-    els.offsetLabel.textContent = '0.0°';
-  });
-  els.offsetSlider.addEventListener('input', () => {
-    state.headingOffset = +els.offsetSlider.value;
-    els.offsetLabel.textContent = `${state.headingOffset.toFixed(1)}°`;
-    store.set('offset', state.headingOffset);
-    updateSettingSummaries();
-  });
+  els.resetCal.addEventListener('click', () => setOffset(0));
+  els.adjustBtn.addEventListener('click', openCalibration);
+  els.calibDone.addEventListener('click', closeCalibration);
+  els.offsetSlider.addEventListener('input', () => setOffset(+els.offsetSlider.value));
+  for (const b of document.querySelectorAll('[data-nudge]')) {
+    b.addEventListener('click', () => setOffset(state.headingOffset + +b.dataset.nudge));
+  }
   // Only one section open at a time (for browsers without <details name>).
   const secs = [...document.querySelectorAll('#settings details.sec')];
   for (const d of secs) {

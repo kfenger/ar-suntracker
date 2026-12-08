@@ -405,3 +405,32 @@ dialog#settings { padding: 12px 14px; }
 .sec-body .hint { margin: 2px 0 8px; }
 .sec-body label { margin: 8px 0; }
 .sec-body .grid2 label { margin: 0 0 8px; }
+
+/* ---------- Calibration bar ---------- */
+#calibBar {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(var(--toolbar-h) + 18px + var(--safe-b));
+  width: min(420px, calc(100vw - 20px));
+  padding: 8px 12px 4px;
+  background: rgba(10, 16, 32, 0.6);
+  z-index: 6;
+}
+.calib-head { display: flex; justify-content: space-between; align-items: center; }
+.calib-head strong { font-size: 18px; font-variant-numeric: tabular-nums; color: var(--sun); }
+.calib-row { display: flex; align-items: center; gap: 8px; }
+.calib-row input { flex: 1; }
+.nudge {
+  flex: none;
+  width: 38px; height: 38px;
+  border-radius: 50%;
+  border: 1px solid var(--glass-border);
+  background: rgba(255,255,255,.1);
+  color: var(--text);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+#calibBar .hint { margin: 0 0 4px; text-align: center; }
+#calibBar input[type="range"]::-webkit-slider-runnable-track { background: rgba(255,255,255,.3); }

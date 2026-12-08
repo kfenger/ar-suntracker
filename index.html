@@ -85,6 +85,20 @@
     <label class="check"><input type="checkbox" data-layer="crosshair" /> Crosshair</label>
   </section>
 
+  <!-- Manual compass calibration: a slim bar so the sky stays visible -->
+  <section id="calibBar" class="glass" hidden>
+    <div class="calib-head">
+      <span><span class="label">Compass offset</span><strong id="offsetLabel">0.0°</strong></span>
+      <button type="button" id="calibDone" class="pill active">Done</button>
+    </div>
+    <div class="calib-row">
+      <button type="button" class="nudge" data-nudge="-0.5" aria-label="Rotate left">−</button>
+      <input id="offsetSlider" type="range" min="-45" max="45" step="0.5" value="0" />
+      <button type="button" class="nudge" data-nudge="0.5" aria-label="Rotate right">+</button>
+    </div>
+    <p class="hint">Slide until the sun and horizon line up with the real world.</p>
+  </section>
+
   <!-- Toolbar -->
   <nav id="toolbar" class="glass" hidden>
     <button class="tool" data-toggle="hud" aria-label="Sun info"><span class="ico">ⓘ</span><span class="txt">Info</span></button>
@@ -121,14 +135,13 @@
         <summary><span class="sec-title">🧭 Compass</span><span class="sec-val" id="offsetSummary">0°</span></summary>
         <div class="sec-body">
           <p class="hint">Compasses can be 5–20° off. Point the crosshair at the real sun
-            (don't stare at it) and tap <em>Align to sun</em>, or nudge the offset.</p>
+            (don't stare at it) and tap <em>Align to sun</em>, or adjust by hand while
+            looking at the view.</p>
           <div class="row">
             <button type="button" id="alignBtn" class="pill">⌖ Align to sun</button>
+            <button type="button" id="adjustBtn" class="pill">↔ Adjust by hand</button>
             <button type="button" id="resetCal" class="pill">Reset</button>
           </div>
-          <label>Heading offset <span id="offsetLabel">0°</span>
-            <input id="offsetSlider" type="range" min="-45" max="45" step="0.5" value="0" />
-          </label>
         </div>
       </details>
 

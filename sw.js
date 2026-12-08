@@ -1,5 +1,5 @@
 // Network-first service worker: always tries fresh files, falls back to cache offline.
-const CACHE = 'ar-sun-v8';
+const CACHE = 'ar-sun-v9';
 const ASSETS = ['./', 'index.html', 'style.css', 'js/app.js', 'js/sun.js', 'icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
